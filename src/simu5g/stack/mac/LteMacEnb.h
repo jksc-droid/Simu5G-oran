@@ -21,6 +21,7 @@
 #include "simu5g/common/LteCommon.h"
 #include "simu5g/background/trafficGenerator/IBackgroundTrafficManager.h"
 #include "simu5g/stack/mac/DrbQosEntry.h"
+#include "simu5g/stack/mac/RrmPolicy.h"
 
 namespace simu5g {
 
@@ -200,6 +201,15 @@ class LteMacEnb : public LteMacBase
         return it->second;
     }
 
+    // Bytes queued for a connection as the scheduler sees them (DL: MAC virtual buffer, UL: last
+    // BSR); 0 if the connection has no buffer (yet). Non-throwing, unlike the getters around it.
+    unsigned int getBufferOccupancy(MacCid cid, Direction dir);
+
+    // Emulated UL configured grant (RicManagedScheduler, UL min share): if the UE has no pending
+    // BSR, pretend it reported `bytes` so the UL scheduler grants it without waiting for the
+    // SR/BSR cycle. A later real BSR overwrites the virtual one (bufferizeBsr keeps one entry).
+    void injectVirtualBsr(MacCid cid, unsigned int bytes);
+
     // Returns list of active buffer CIDs
     std::vector<MacCid> getActiveBsrVirtualBufferCids()
     {
@@ -288,12 +298,28 @@ class LteMacEnb : public LteMacBase
     // Get DRB QoS map (DrbKey -> QoS entry). Override in subclasses.
     virtual const std::map<DrbKey, DrbQosEntry> *getDrbQosMap() { return nullptr; }
 
+    // Get the per-UE RRM policy map (set via RIC CONTROL, see
+    // E2AgentApp::onControlRequest). Override in subclasses.
+    virtual const std::map<MacNodeId, RrmPolicy> *getRrmPolicyMap() { return nullptr; }
+
+    // Get the per-DRB RRM policy map (DrbKey = UE + DRB). Takes precedence over
+    // the per-UE map for that DRB. Override in subclasses.
+    virtual const std::map<DrbKey, RrmPolicy> *getRrmDrbPolicyMap() { return nullptr; }
+
+    // Per-DRB scheduling counters written by RicManagedScheduler (nullptr if unsupported).
+    virtual std::map<DrbKey, RrmSchedStats> *getRrmSchedStats() { return nullptr; }
+
     /*
      * @author Alessandro Noferi
      * Gets percentage of block utilized during the last TTI.
      * @param dir UL or DL.
      */
     double getUtilization(Direction dir);
+
+    /* Same as getUtilization(dir), but only for blocks granted to GBR/non-GBR
+     * DRBs (see LteSchedulerEnb::getUtilization(bool)).
+     */
+    double getUtilization(Direction dir, bool gbr);
 
     /* Gets the number of active users based on the direction.
      * A user is active (according to TS 136 314) if:
@@ -303,6 +329,16 @@ class LteMacEnb : public LteMacBase
      * @param direction
      */
     int getActiveUesNumber(Direction dir);
+
+    /* Same as getActiveUesNumber(dir), but counting only UEs with at least one
+     * DRB of the requested GBR/non-GBR class active (see getDrbQosMap()). MAC/RLC
+     * buffer checks are per-DRB precise; HARQ buffers and the UL RLC/PDCP active
+     * sets carry no per-DRB granularity, so a UE active there is attributed to a
+     * bucket iff it has at least one DRB of that type configured at all (a UE
+     * with both GBR and non-GBR DRBs active via one of those paths is counted in
+     * both buckets -- a known approximation, see doc/fixes).
+     */
+    int getActiveUesNumber(Direction dir, bool gbr);
 
 };
 

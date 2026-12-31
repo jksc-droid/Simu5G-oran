@@ -106,6 +106,14 @@ const DrbConfig* DrbTable::getDefaultDrb(MacNodeId nodeId) const
     return it != defaultDrb_.end() ? it->second : nullptr;
 }
 
+int DrbTable::getDefaultDrbQfi(MacNodeId nodeId) const
+{
+    const DrbConfig *drb = getDefaultDrb(nodeId);
+    if (drb == nullptr || drb->qfiList.empty())
+        return -1;
+    return (int)drb->qfiList.front();
+}
+
 void DrbTable::dump(std::ostream& os) const
 {
     os << "=== DrbTable dump (" << drbMap_.size() << " DRBs) ===" << std::endl;

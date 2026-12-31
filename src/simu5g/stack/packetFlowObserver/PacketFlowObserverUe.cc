@@ -95,7 +95,8 @@ void PacketFlowObserverUe::clearAllDrbIds()
 void PacketFlowObserverUe::clearStats()
 {
     clearAllDrbIds();
-    resetDelayCounter();
+    resetDelayCounter(false);
+    resetDelayCounter(true);
     resetDiscardCounter();
 }
 
@@ -145,7 +146,9 @@ void PacketFlowObserverUe::insertPdcpSdu(inet::Packet *pdcpPkt)
     StatusDescriptor *desc = &cit->second;
 
     initPdcpStatus(desc, pdcpSno, pdcpSize, arrivalTime);
-    pktDiscardCounterTotal_.total += 1;
+    (isGbr(drbKey.getDrbId()) ? pktDiscardGbr_ : pktDiscardNonGbr_).total += 1;
+    pktDiscardPerDrb_[drbKey.getDrbId()].total += 1;
+    ulArrivedBytesPerDrb_[drbKey.getDrbId()] += pdcpSize;
 
     EV_FATAL << NOW << "node id " << num(desc->nodeId_) - 1025 << " " << pfmType << "::insertPdcpSdu - PDCP status for PDCP PDU SN " << pdcpSno << " added. DRB ID " << drbKey << endl;
 }
@@ -224,16 +227,25 @@ void PacketFlowObserverUe::discardRlcPdu(DrbKey drbKey, unsigned int rlcSno, boo
     SequenceNumberSet pdcpSnoSet = desc->rlcSdusPerPdu_.find(rlcSno)->second;
     for (const auto& pdcpSno : pdcpSnoSet) {
         auto rit = desc->rlcPdusPerSdu_.find(pdcpSno);
-        if (rit == desc->rlcPdusPerSdu_.end())
-            throw cRuntimeError("%s::discardRlcPdu - PdcpStatus for PDCP sno [%d] with drbKey [%s] not present, this should not happen", pfmType.c_str(), pdcpSno, drbKey.str().c_str());
+        if (rit == desc->rlcPdusPerSdu_.end()) {
+            // Late/duplicate discard notification (e.g. from a HARQ retransmission) for a
+            // PDCP SDU whose RLC-PDU bookkeeping was already cleaned up by an earlier event --
+            // same class of "not tracked" case already handled above for NR-SO discards.
+            EV_WARN << NOW << " " << pfmType << "::discardRlcPdu - PdcpStatus for PDCP sno [" << pdcpSno
+                    << "] with drbKey [" << drbKey.str() << "] not present (already discarded/completed elsewhere); skipping\n";
+            continue;
+        }
 
         // remove the RLC PDUs that contains a fragment of this pdcpSno
         rit->second.erase(rlcSno);
 
         // set this pdcp sdu that a RLC has been discarded, i.e the arrived pdcp will be not entire.
         auto pit = desc->pdcpStatus_.find(pdcpSno);
-        if (pit == desc->pdcpStatus_.end())
-            throw cRuntimeError("%s::discardRlcPdu - PdcpStatus for PDCP sno [%d] already present, this should not happen", pfmType.c_str(), pdcpSno);
+        if (pit == desc->pdcpStatus_.end()) {
+            EV_WARN << NOW << " " << pfmType << "::discardRlcPdu - PdcpStatus entry for PDCP sno [" << pdcpSno
+                    << "] with drbKey [" << drbKey.str() << "] not present; skipping\n";
+            continue;
+        }
 
         if (fromMac)
             pit->second.discardedAtMac = true;
@@ -249,7 +261,8 @@ void PacketFlowObserverUe::discardRlcPdu(DrbKey drbKey, unsigned int rlcSno, boo
 
         if (rit->second.empty() && pit->second.hasArrivedAll && !pit->second.discardedAtMac && !pit->second.sentOverTheAir) {
             EV_FATAL << NOW << "node id " << num(desc->nodeId_) - 1025 << " " << pfmType << "::discardRlcPdu - drbKey[" << drbKey << "], discarded PDCP PDU " << pdcpSno << " in RLC PDU " << rlcSno << endl;
-            pktDiscardCounterTotal_.discarded += 1;
+            (isGbr(drbKey.getDrbId()) ? pktDiscardGbr_ : pktDiscardNonGbr_).discarded += 1;
+            pktDiscardPerDrb_[drbKey.getDrbId()].discarded += 1;
         }
         // if the pdcp was entire and the set of rlc is empty, discard it
         if (rit->second.empty() && pit->second.hasArrivedAll) {
@@ -266,6 +279,7 @@ void PacketFlowObserverUe::ensureMacPduMapping(MacNodeId peerId, const LteMacPdu
     int len = macPdu->getSduArraySize();
     if (len == 0)
         return; // BSR-only MAC PDU, nothing to track
+    std::map<DrbKey, bool> alreadyMapped;
     for (int i = 0; i < len; ++i) {
         // MAC's LCID maps 1:1 to the DRB ID, scoped by the HARQ peer (MAC-PDU SDUs
         // carry no tags: LteMacPdu::pushSdu clears them)
@@ -276,8 +290,15 @@ void PacketFlowObserverUe::ensureMacPduMapping(MacNodeId peerId, const LteMacPdu
             throw cRuntimeError("%s::ensureMacPduMapping - DRB %s not present", pfmType.c_str(), drbKey.str().c_str());
 
         StatusDescriptor *desc = &cit->second;
-        if (desc->macSdusPerPdu_.find(macPduId) != desc->macSdusPerPdu_.end())
-            continue; // already mapped
+        // "Already mapped" must be decided once per DRB for this call, before its first SDU is
+        // mapped: checking it per SDU skipped every SDU after the first one of the same DRB in this
+        // MAC PDU (the first one inserts macPduId), so with several SDUs per MAC PDU (small packets,
+        // large grants) only one was ever counted -- see doc/fixes 2026-09-23.
+        auto decided = alreadyMapped.find(drbKey);
+        if (decided == alreadyMapped.end())
+            decided = alreadyMapped.emplace(drbKey, desc->macSdusPerPdu_.find(macPduId) != desc->macSdusPerPdu_.end()).first;
+        if (decided->second)
+            continue; // already mapped by an earlier call for this MAC PDU
 
         auto macSdu = macPdu->getSdu(i).peekAtFront<LteRlcDataPdu>();
         unsigned int rlcSno = observerRlcKey(macSdu);
@@ -404,17 +425,28 @@ void PacketFlowObserverUe::macPduArrived(MacNodeId peerId, const LteMacPdu *macP
                         EV_FATAL << NOW << "node id " << num(desc->nodeId_) - 1025 << " " << pfmType << "::macPduArrived - ----> PDCP PDU [" << pdcpPduSno << "] has been completely sent, remove from PDCP buffer" << endl;
 
                         double time = (simTime() - pit->second.entryTime).dbl();
+                        Delay& pdcpDelay = isGbr(drbKey.getDrbId()) ? pdcpDelayGbr_ : pdcpDelayNonGbr_;
                         pdcpDelay.time += time;
                         pdcpDelay.pktCount += 1;
+                        Delay& drbDelay = pdcpDelayPerDrb_[drbKey.getDrbId()];
+                        drbDelay.time += time;
+                        drbDelay.pktCount += 1;
+                        auto bit = drbDelayBudgetMs_.find(drbKey.getDrbId());
+                        if (bit != drbDelayBudgetMs_.end() && bit->second > 0 && time * 1000 > bit->second)
+                            pdbViolationsPerDrb_[drbKey.getDrbId()] += 1;
 
                         EV_FATAL << NOW << "node id " << num(desc->nodeId_) - 1025 << " " << pfmType << "::macPduArrived - PDCP PDU " << pdcpPduSno << " of drbKey " << drbKey << " acknowledged. Delay time: " << time << "s" << endl;
 
-                        // remove pdcp status
+                        // remove pdcp status (the original code only erased rlcPdusPerSdu_ here, so every
+                        // delivered UL PDCP SDU left its pdcpStatus_ entry behind: ~200 B per packet,
+                        // several GB over a long run -- see doc/fixes 2026-09-23). Same as PacketFlowObserverEnb.
+                        desc->pdcpStatus_.erase(pit);
                         oit->second.clear();
                         desc->rlcPdusPerSdu_.erase(oit); // erase PDCP PDU SN
                     }
                 }
             }
+            desc->rlcSdusPerPdu_.erase(nit); // erase RLC PDU SN (was never erased, same leak; Enb does it)
         }
 
         mit->second.clear();
@@ -480,13 +512,14 @@ void PacketFlowObserverUe::discardMacPdu(MacNodeId peerId, const LteMacPdu *macP
     }
 }
 
-DiscardedPkts PacketFlowObserverUe::getDiscardedPkt()
+DiscardedPkts PacketFlowObserverUe::getDiscardedPkt(bool gbr)
 {
-    return pktDiscardCounterTotal_;
+    return gbr ? pktDiscardGbr_ : pktDiscardNonGbr_;
 }
 
-double PacketFlowObserverUe::getDelayStats()
+double PacketFlowObserverUe::getDelayStats(bool gbr)
 {
+    const Delay& pdcpDelay = gbr ? pdcpDelayGbr_ : pdcpDelayNonGbr_;
     if (pdcpDelay.pktCount == 0)
         return 0;
     EV_FATAL << NOW << " " << pfmType << "::getDelayStats- Delay Stats total time: " << pdcpDelay.time.dbl() * 1000 << " pckcount: " << pdcpDelay.pktCount << endl;
@@ -494,9 +527,91 @@ double PacketFlowObserverUe::getDelayStats()
     return (pdcpDelay.time.dbl() * 1000) / pdcpDelay.pktCount;
 }
 
-void PacketFlowObserverUe::resetDelayCounter()
+double PacketFlowObserverUe::getDelayStatsPerDrb(DrbId drbId)
 {
-    pdcpDelay = { 0, 0 };
+    auto it = pdcpDelayPerDrb_.find(drbId);
+    if (it == pdcpDelayPerDrb_.end() || it->second.pktCount == 0)
+        return 0;
+    return (it->second.time.dbl() * 1000) / it->second.pktCount; // ms
+}
+
+double PacketFlowObserverUe::getDiscardedPktPerDrb(DrbId drbId)
+{
+    auto it = pktDiscardPerDrb_.find(drbId);
+    if (it == pktDiscardPerDrb_.end() || it->second.total == 0)
+        return 0;
+    return ((double)it->second.discarded * 1000000) / it->second.total; // ppm
+}
+
+unsigned long PacketFlowObserverUe::getDelayPktCountPerDrb(DrbId drbId)
+{
+    auto it = pdcpDelayPerDrb_.find(drbId);
+    return it == pdcpDelayPerDrb_.end() ? 0 : it->second.pktCount;
+}
+
+unsigned long PacketFlowObserverUe::getPdbViolationsPerDrb(DrbId drbId)
+{
+    auto it = pdbViolationsPerDrb_.find(drbId);
+    return it == pdbViolationsPerDrb_.end() ? 0 : it->second;
+}
+
+void PacketFlowObserverUe::receivedPdcpSdu(inet::Packet *pdcpPkt)
+{
+    auto lteInfo = pdcpPkt->getTag<FlowControlInfo>();
+    dlRxPktsPerDrb_[ctrlInfoToRxDrbKey(lteInfo.get()).getDrbId()] += 1;
+}
+
+unsigned long PacketFlowObserverUe::getUlArrivedPktsPerDrb(DrbId drbId)
+{
+    auto it = pktDiscardPerDrb_.find(drbId);  // .total counts every SDU inserted by insertPdcpSdu
+    return it == pktDiscardPerDrb_.end() ? 0 : it->second.total;
+}
+
+uint64_t PacketFlowObserverUe::getUlArrivedBytesPerDrb(DrbId drbId)
+{
+    auto it = ulArrivedBytesPerDrb_.find(drbId);
+    return it == ulArrivedBytesPerDrb_.end() ? 0 : it->second;
+}
+
+unsigned long PacketFlowObserverUe::getDlRxPktsPerDrb(DrbId drbId)
+{
+    auto it = dlRxPktsPerDrb_.find(drbId);
+    return it == dlRxPktsPerDrb_.end() ? 0 : it->second;
+}
+
+void PacketFlowObserverUe::resetStatsPerDrb(DrbId drbId)
+{
+    ulArrivedBytesPerDrb_.erase(drbId);
+    dlRxPktsPerDrb_.erase(drbId);
+    pdbViolationsPerDrb_.erase(drbId);
+    pdcpDelayPerDrb_.erase(drbId);
+    pktDiscardPerDrb_.erase(drbId);
+}
+
+void PacketFlowObserverUe::resetDelayCounter(bool gbr)
+{
+    (gbr ? pdcpDelayGbr_ : pdcpDelayNonGbr_) = { 0, 0 };
+}
+
+void PacketFlowObserverUe::resetDiscardCounter()
+{
+    pktDiscardGbr_ = { 0, 0 };
+    pktDiscardNonGbr_ = { 0, 0 };
+}
+
+void PacketFlowObserverUe::finish()
+{
+    unsigned long pdcpStatus = 0, rlcPdusPerSdu = 0, rlcSdusPerPdu = 0, macSdusPerPdu = 0;
+    for (const auto& [key, desc] : connectionMap_) {
+        pdcpStatus += desc.pdcpStatus_.size();
+        rlcPdusPerSdu += desc.rlcPdusPerSdu_.size();
+        rlcSdusPerPdu += desc.rlcSdusPerPdu_.size();
+        macSdusPerPdu += desc.macSdusPerPdu_.size();
+    }
+    recordScalar("leftPdcpStatus", pdcpStatus);
+    recordScalar("leftRlcPdusPerSdu", rlcPdusPerSdu);
+    recordScalar("leftRlcSdusPerPdu", rlcSdusPerPdu);
+    recordScalar("leftMacSdusPerPdu", macSdusPerPdu);
 }
 
 } //namespace

@@ -54,6 +54,11 @@ class NrSdap : public cSimpleModule
 
     bool isUe = true;  // Node role: true for UE, false for gNB
 
+  public:
+    // Read-only access for external readers (e.g. E2AgentApp, for E2SM-KPM
+    // Style 2's per-UE QFI) -- drbTable_ itself stays protected/owned here.
+    const DrbTable& getDrbTable() const { return drbTable_; }
+
   protected:
     bool requiresSdapHeader(const DrbConfig *drb);
     bool shouldEnableReflectiveQos(Qfi qfi);

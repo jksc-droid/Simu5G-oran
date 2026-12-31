@@ -30,6 +30,9 @@ protected:
     uint32_t snModulus;
     bool isTimerRunning = false;
 public:
+    // Diagnostic counters (where do segments/SDUs end up), recorded by NrRlcUmRxEntity::finish()
+    unsigned long nSegments = 0, nCompleted = 0, nDiscardAlreadyReassembled = 0,
+                  nDiscardOutsideWindow = 0, nDiscardTimer = 0, nTimerExpiry = 0;
     RlcUmReceptionBuffer(uint32_t snBits );
     virtual ~RlcUmReceptionBuffer();
 

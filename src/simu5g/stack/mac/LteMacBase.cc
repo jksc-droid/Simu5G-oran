@@ -516,4 +516,20 @@ double LteMacBase::getHarqErrorRate(Direction dir)
     throw cRuntimeError("LteMacBase::getHarqErrorRate - unhandled direction %d", dir);
 }
 
+simtime_t LteMacBase::getHolTimestamp(MacCid cid)
+{
+    auto it = connDescOut_.find(cid);
+    if (it == connDescOut_.end() || it->second.buffer == nullptr || it->second.buffer->isEmpty())
+        return 0;
+    return it->second.buffer->getHolTimestamp();
+}
+
+simtime_t LteMacBase::getHolTimestampByLcid(LogicalCid lcid)
+{
+    for (auto& [cid, info] : connDescOut_)
+        if (cid.getLcid() == lcid && info.buffer != nullptr && !info.buffer->isEmpty())
+            return info.buffer->getHolTimestamp();
+    return 0;
+}
+
 } //namespace

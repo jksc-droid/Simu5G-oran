@@ -23,6 +23,8 @@ import inet.networklayer.contract.INetworkLayer;
 import inet.transportlayer.sctp.Sctp;
 import inet.transportlayer.tcp.Tcp;
 import inet.transportlayer.udp.Udp;
+import simu5g.apps.e2agent.E2AgentApp;
+import simu5g.apps.e2agent.RicPolicySweepApp;
 import simu5g.common.cellInfo.CellInfo;
 import simu5g.corenetwork.gtp.GtpUser;
 import simu5g.corenetwork.gtp.GtpUserX2;
@@ -94,6 +96,14 @@ module eNodeB
         //# @author Alessandro Noferi
         bool hasRniSupport = default(false);
 
+        //# E2 (O-RAN E2AP/E2SM-KPM) support -- separate from hasRniSupport so that
+        //# scenarios using RNI don't have to open a real SCTP socket to a RIC.
+        bool hasE2Support = default(false);
+
+        //# Offline DRL dataset collector (see ~RicPolicySweepApp): sweeps per-DRB maxPrbRatio and logs
+        //# a CSV. No RIC involved; needs RIC_MANAGED scheduling and hasRniSupport.
+        bool hasPolicySweep = default(false);
+
         //# use it in case of emulation
         string extMeAppsAddress = default(""); // Address of the external MeApp IP/mask
         //# Plmn params (used by RNI Service in EnodeBStatsCollector)
@@ -124,6 +134,14 @@ module eNodeB
 
         collector: <default("BaseStationStatsCollector")> like IStatsCollector if hasRniSupport {
             @display("p=50,275;is=s");
+        }
+
+        e2agent: E2AgentApp if hasRniSupport && hasE2Support {
+            @display("p=50,340;is=s");
+        }
+
+        policySweep: RicPolicySweepApp if hasRniSupport && hasPolicySweep {
+            @display("p=50,405;is=s");
         }
 
         //#

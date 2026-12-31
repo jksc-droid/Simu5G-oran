@@ -11,6 +11,10 @@
 //
 
 #include "PacketFlowObserverEnb.h"
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
 #include "simu5g/stack/mac/LteMacBase.h"
 #include "simu5g/stack/rlc/LteRlcDefs.h"
 #include "simu5g/stack/rlc/packet/LteRlcPdu_m.h"
@@ -20,6 +24,7 @@
 #include "simu5g/common/LteCommon.h"
 #include "simu5g/stack/pdcp/packet/LtePdcpPdu_m.h"
 #include "simu5g/common/LteControlInfo.h"
+#include "simu5g/common/InitStages.h"
 #include <sstream>
 
 namespace simu5g {
@@ -45,6 +50,20 @@ void PacketFlowObserverEnb::initialize(int stage)
             headerCompressedSize_ = 0;
         timesUe_.setName("delay");
     }
+    else if (stage == INITSTAGE_SIMU5G_POSTLOCAL) {
+        // drbQosMap_ is already populated at this point (LteMacEnbD2D parses
+        // drbQosConfig at INITSTAGE_LOCAL, which comes before this stage)
+        mac_.reference(this, "macModule", true);
+    }
+}
+
+bool PacketFlowObserverEnb::isGbr(DrbKey drbKey) const
+{
+    const std::map<DrbKey, DrbQosEntry> *qosMap = mac_->getDrbQosMap();
+    if (qosMap == nullptr)
+        return false; // no drbQosConfig at all for this cell -- everything is non-GBR
+    auto it = qosMap->find(drbKey);
+    return it != qosMap->end() && it->second.gbr;
 }
 
 bool PacketFlowObserverEnb::hasDrbId(DrbKey drbKey)
@@ -138,14 +157,17 @@ void PacketFlowObserverEnb::insertPdcpSdu(inet::Packet *pdcpPkt)
 
     int sduSizeBits = (b(pdcpPkt->getBitLength()) - header->getChunkLength()).get();
 
-    if (sduDataVolume_.find(nodeId) == sduDataVolume_.end())
-        sduDataVolume_[nodeId].dlBits = sduSizeBits;
+    bool gbr = isGbr(drbKey);
+    auto volKey = std::make_pair(nodeId, gbr);
+    if (sduDataVolume_.find(volKey) == sduDataVolume_.end())
+        sduDataVolume_[volKey].dlBits = sduSizeBits;
     else
-        sduDataVolume_[nodeId].dlBits += sduSizeBits;
+        sduDataVolume_[volKey].dlBits += sduSizeBits;
+    sduDataVolumePerDrb_[drbKey].dlBits += sduSizeBits;
 ////
 
     EV << pfmType << "::insertPdcpSdu - DL PDPC sdu bits: " << sduSizeBits << " sent to node: " << nodeId << endl;
-    EV << pfmType << "::insertPdcpSdu - DL PDPC sdu bits: " << sduDataVolume_[nodeId].dlBits << " sent to node: " << nodeId << " in this period" << endl;
+    EV << pfmType << "::insertPdcpSdu - DL PDPC sdu bits: " << sduDataVolume_[volKey].dlBits << " sent to node: " << nodeId << " in this period" << endl;
 
     auto cit = connectionMap_.find(drbKey);
     if (cit == connectionMap_.end()) {
@@ -163,7 +185,8 @@ void PacketFlowObserverEnb::insertPdcpSdu(inet::Packet *pdcpPkt)
     // add user to delay time map if not already present since many DRB IDs can belong to one nodeId (UE)
     // consider to add at run time in case it is needed
     // put here for debug purposes
-    pktDiscardCounterPerUe_[desc->nodeId_].total += 1;
+    pktDiscardCounterPerUe_[{desc->nodeId_, gbr}].total += 1;
+    pktDiscardPerDrb_[drbKey].total += 1;
     pktDiscardCounterTotal_.total += 1;
 }
 
@@ -173,10 +196,14 @@ void PacketFlowObserverEnb::receivedPdcpSdu(inet::Packet *pdcpPkt)
     MacNodeId nodeId = lteInfo->getSourceId();
     int64_t sduBits = pdcpPkt->getByteLength();
 
-    if (sduDataVolume_.find(nodeId) == sduDataVolume_.end())
-        sduDataVolume_[nodeId].ulBits = sduBits;
+    DrbKey drbKey = ctrlInfoToRxDrbKey(lteInfo.get());
+    auto volKey = std::make_pair(nodeId, isGbr(drbKey));
+    if (sduDataVolume_.find(volKey) == sduDataVolume_.end())
+        sduDataVolume_[volKey].ulBits = sduBits;
     else
-        sduDataVolume_[nodeId].ulBits += sduBits;
+        sduDataVolume_[volKey].ulBits += sduBits;
+    sduDataVolumePerDrb_[drbKey].ulBits += sduBits;
+    ulRxPktsPerDrb_[drbKey] += 1;
 
     /*
      * update packetLossRate UL
@@ -198,7 +225,7 @@ void PacketFlowObserverEnb::receivedPdcpSdu(inet::Packet *pdcpPkt)
     cit->second.totalPdcpArrived += 1;
     cit->second.totalPdcpSno += 1;
 
-    EV << pfmType << "::insertPdcpSdu - UL PDPC sdu bits: " << sduDataVolume_[nodeId].ulBits << " received from node: " << nodeId << endl;
+    EV << pfmType << "::insertPdcpSdu - UL PDPC sdu bits: " << sduDataVolume_[volKey].ulBits << " received from node: " << nodeId << endl;
 }
 
 void PacketFlowObserverEnb::insertRlcPdu(DrbKey drbKey, const LteRlcUmDataPdu *rlcPdu, RlcBurstStatus status) {
@@ -229,6 +256,8 @@ void PacketFlowObserverEnb::insertRlcPdu(DrbKey drbKey, const LteRlcUmDataPdu *r
         newBurst.isCompleted = false;
         newBurst.startBurstTransmission = simTime();
         newBurst.burstSize = 0;
+        newBurst.gbr = isGbr(drbKey);
+        newBurst.drbKey = drbKey;
         desc->burstStatus_[++(desc->burstId_)] = newBurst;
         desc->burstState_ = true;
         EV_FATAL << NOW << " node id " << desc->nodeId_ << " " << pfmType << "::insertRlcPdu START burst " << desc->burstId_ << " at: " << newBurst.startBurstTransmission << endl;
@@ -373,7 +402,8 @@ void PacketFlowObserverEnb::discardRlcPdu(DrbKey drbKey, unsigned int rlcSno, bo
 
         if (rit->second.empty() && pit->second.hasArrivedAll && !pit->second.discardedAtMac && !pit->second.sentOverTheAir) {
             EV_FATAL << NOW << " node id " << desc->nodeId_ << " " << pfmType << "::discardRlcPdu - drbKey[" << drbKey << "], discarded PDCP PDU " << pdcpSno << " in RLC PDU " << rlcSno << endl;
-            pktDiscardCounterPerUe_[desc->nodeId_].discarded += 1;
+            pktDiscardCounterPerUe_[{desc->nodeId_, isGbr(drbKey)}].discarded += 1;
+            pktDiscardPerDrb_[drbKey].discarded += 1;
             pktDiscardCounterTotal_.discarded += 1;
         }
         // if the pdcp was entire and the set of rlc is empty, discard it
@@ -518,10 +548,11 @@ void PacketFlowObserverEnb::macPduArrived(MacNodeId peerId, const LteMacPdu *mac
                     if (pit->second.hasArrivedAll && !pit->second.discardedAtRlc && !pit->second.discardedAtMac) {
                         EV_FATAL << NOW << " node id " << desc->nodeId_ << " " << pfmType << "::macPduArrived - ----> PDCP PDU [" << pdcpPduSno << "] has been completely sent, remove from PDCP buffer" << endl;
 
-                        auto dit = pdcpDelay_.find(desc->nodeId_);
+                        auto delayKey = std::make_pair(desc->nodeId_, isGbr(drbKey));
+                        auto dit = pdcpDelay_.find(delayKey);
                         if (dit == pdcpDelay_.end()) {
-                            pdcpDelay_[desc->nodeId_] = { 0, 0 }; // create new structure
-                            dit = pdcpDelay_.find(desc->nodeId_);
+                            pdcpDelay_[delayKey] = { 0, 0 }; // create new structure
+                            dit = pdcpDelay_.find(delayKey);
                         }
 
                         double time = (simTime() - pit->second.entryTime).dbl();
@@ -531,6 +562,24 @@ void PacketFlowObserverEnb::macPduArrived(MacNodeId peerId, const LteMacPdu *mac
                         dit->second.time += (simTime() - pit->second.entryTime);
 
                         dit->second.pktCount += 1;
+
+                        Delay& drbDelay = pdcpDelayPerDrb_[drbKey];
+                        drbDelay.time += (simTime() - pit->second.entryTime);
+                        drbDelay.pktCount += 1;
+                        deliveredBytesPerDrb_[drbKey] += pit->second.pdcpSduSize;
+                        DelayVariation& dv = delayVariationPerDrb_[drbKey];
+                        auto lit = lastDelayMsPerDrb_.find(drbKey);
+                        if (lit != lastDelayMsPerDrb_.end()) {
+                            dv.sumAbsDiffMs += std::fabs(time * 1000 - lit->second);
+                            dv.nDiff++;
+                        }
+                        lastDelayMsPerDrb_[drbKey] = time * 1000;
+                        dv.maxMs = std::max(dv.maxMs, time * 1000);
+                        if (const auto *qosMap = mac_->getDrbQosMap()) {
+                            auto qit = qosMap->find(drbKey);
+                            if (qit != qosMap->end() && qit->second.delayBudgetMs > 0 && time * 1000 > qit->second.delayBudgetMs)
+                                pdbViolationsPerDrb_[drbKey] += 1;
+                        }
 
                         // remove pdcp status
                         desc->pdcpStatus_.erase(pit);
@@ -608,13 +657,17 @@ void PacketFlowObserverEnb::removePdcpBurstRLC(StatusDescriptor *desc, unsigned 
             burstStatus.rlcPdu.erase(rlcpit);
             if (burstStatus.rlcPdu.empty() && burstStatus.isCompleted) {
                 // compute throughput
-                auto tit = pdcpThroughput_.find(desc->nodeId_);
+                auto tputKey = std::make_pair(desc->nodeId_, burstStatus.gbr);
+                auto tit = pdcpThroughput_.find(tputKey);
                 if (tit == pdcpThroughput_.end()) {
-                    pdcpThroughput_.insert({desc->nodeId_, { 0, 0 }});
-                    tit = pdcpThroughput_.find(desc->nodeId_);
+                    pdcpThroughput_.insert({tputKey, { 0, 0 }});
+                    tit = pdcpThroughput_.find(tputKey);
                 }
                 tit->second.pktSizeCount += burstStatus.burstSize; //*8 --> bits
                 tit->second.time += (simTime() - burstStatus.startBurstTransmission);
+                Throughput& drbTput = pdcpThroughputPerDrb_[burstStatus.drbKey];
+                drbTput.pktSizeCount += burstStatus.burstSize;
+                drbTput.time += (simTime() - burstStatus.startBurstTransmission);
                 double tp = ((double)burstStatus.burstSize) / (simTime() - burstStatus.startBurstTransmission).dbl();
 
                 EV_FATAL << NOW << " node id " << desc->nodeId_ << " " << pfmType << "::removePdcpBurst Burst " << burstId << " length " << simTime() - burstStatus.startBurstTransmission << "s, with size " << burstStatus.burstSize << "B -> tput: " << tp << " B/s" << endl;
@@ -625,9 +678,103 @@ void PacketFlowObserverEnb::removePdcpBurstRLC(StatusDescriptor *desc, unsigned 
     }
 }
 
-void PacketFlowObserverEnb::resetDiscardCounterPerUe(MacNodeId id)
+double PacketFlowObserverEnb::getDelayStatsPerDrb(DrbKey drbKey)
 {
-    std::map<MacNodeId, DiscardedPkts>::iterator it = pktDiscardCounterPerUe_.find(id);
+    auto it = pdcpDelayPerDrb_.find(drbKey);
+    if (it == pdcpDelayPerDrb_.end() || it->second.pktCount == 0)
+        return 0;
+    return (it->second.time.dbl() * 1000) / it->second.pktCount; // ms
+}
+
+double PacketFlowObserverEnb::getThroughputStatsPerDrb(DrbKey drbKey)
+{
+    auto it = pdcpThroughputPerDrb_.find(drbKey);
+    if (it == pdcpThroughputPerDrb_.end() || it->second.time.dbl() == 0)
+        return 0.0;
+    return ((double)it->second.pktSizeCount) / it->second.time.dbl(); // B/s
+}
+
+double PacketFlowObserverEnb::getDiscardedPktPerDrb(DrbKey drbKey)
+{
+    auto it = pktDiscardPerDrb_.find(drbKey);
+    if (it == pktDiscardPerDrb_.end() || it->second.total == 0)
+        return 0;
+    return ((double)it->second.discarded * 1000000) / it->second.total; // ppm
+}
+
+uint64_t PacketFlowObserverEnb::getDataVolumePerDrb(DrbKey drbKey, Direction dir)
+{
+    auto it = sduDataVolumePerDrb_.find(drbKey);
+    if (it == sduDataVolumePerDrb_.end())
+        return 0;
+    if (dir == DL)
+        return it->second.dlBits;
+    else if (dir == UL)
+        return it->second.ulBits;
+    else
+        throw cRuntimeError("PacketFlowObserverEnb::getDataVolumePerDrb - Wrong direction");
+}
+
+unsigned long PacketFlowObserverEnb::getDelayPktCountPerDrb(DrbKey drbKey)
+{
+    auto it = pdcpDelayPerDrb_.find(drbKey);
+    return it == pdcpDelayPerDrb_.end() ? 0 : it->second.pktCount;
+}
+
+unsigned long PacketFlowObserverEnb::getDlArrivedPktsPerDrb(DrbKey drbKey)
+{
+    auto it = pktDiscardPerDrb_.find(drbKey);  // .total counts every SDU inserted by insertPdcpSdu
+    return it == pktDiscardPerDrb_.end() ? 0 : it->second.total;
+}
+
+unsigned long PacketFlowObserverEnb::getUlRxPktsPerDrb(DrbKey drbKey)
+{
+    auto it = ulRxPktsPerDrb_.find(drbKey);
+    return it == ulRxPktsPerDrb_.end() ? 0 : it->second;
+}
+
+uint64_t PacketFlowObserverEnb::getDeliveredBytesPerDrb(DrbKey drbKey)
+{
+    auto it = deliveredBytesPerDrb_.find(drbKey);
+    return it == deliveredBytesPerDrb_.end() ? 0 : it->second;
+}
+
+unsigned long PacketFlowObserverEnb::getPdbViolationsPerDrb(DrbKey drbKey)
+{
+    auto it = pdbViolationsPerDrb_.find(drbKey);
+    return it == pdbViolationsPerDrb_.end() ? 0 : it->second;
+}
+
+double PacketFlowObserverEnb::getJitterPerDrb(DrbKey drbKey)
+{
+    auto it = delayVariationPerDrb_.find(drbKey);
+    if (it == delayVariationPerDrb_.end() || it->second.nDiff == 0)
+        return std::numeric_limits<double>::quiet_NaN();
+    return it->second.sumAbsDiffMs / it->second.nDiff;
+}
+
+double PacketFlowObserverEnb::getMaxDelayPerDrb(DrbKey drbKey)
+{
+    if (getDelayPktCountPerDrb(drbKey) == 0)
+        return std::numeric_limits<double>::quiet_NaN();
+    return delayVariationPerDrb_[drbKey].maxMs;
+}
+
+void PacketFlowObserverEnb::resetStatsPerDrb(DrbKey drbKey)
+{
+    delayVariationPerDrb_.erase(drbKey);
+    pdbViolationsPerDrb_.erase(drbKey);
+    deliveredBytesPerDrb_.erase(drbKey);
+    ulRxPktsPerDrb_.erase(drbKey);
+    pdcpDelayPerDrb_.erase(drbKey);
+    pdcpThroughputPerDrb_.erase(drbKey);
+    pktDiscardPerDrb_.erase(drbKey);
+    sduDataVolumePerDrb_.erase(drbKey);
+}
+
+void PacketFlowObserverEnb::resetDiscardCounterPerUe(MacNodeId id, bool gbr)
+{
+    auto it = pktDiscardCounterPerUe_.find({id, gbr});
     if (it == pktDiscardCounterPerUe_.end()) {
         // maybe it is possible? think about it
         // yes
@@ -636,15 +783,23 @@ void PacketFlowObserverEnb::resetDiscardCounterPerUe(MacNodeId id)
     it->second = { 0, 0 };
 }
 
-double PacketFlowObserverEnb::getDiscardedPktPerUe(MacNodeId id)
+double PacketFlowObserverEnb::getDiscardedPktPerUe(MacNodeId id, bool gbr)
 {
-    std::map<MacNodeId, DiscardedPkts>::iterator it = pktDiscardCounterPerUe_.find(id);
-    if (it == pktDiscardCounterPerUe_.end()) {
+    auto it = pktDiscardCounterPerUe_.find({id, gbr});
+    if (it == pktDiscardCounterPerUe_.end() || it->second.total == 0) {
         // maybe it is possible? think about it
         // yes, if I do not discard anything
         return 0;
     }
     return ((double)it->second.discarded * 1000000) / it->second.total;
+}
+
+DiscardedPkts PacketFlowObserverEnb::getDiscardedPktPerUeRaw(MacNodeId id, bool gbr)
+{
+    auto it = pktDiscardCounterPerUe_.find({id, gbr});
+    if (it == pktDiscardCounterPerUe_.end())
+        return { 0, 0 };
+    return it->second;
 }
 
 double PacketFlowObserverEnb::getDiscardedPkt()
@@ -657,12 +812,20 @@ double PacketFlowObserverEnb::getDiscardedPkt()
 void PacketFlowObserverEnb::grantSent(MacNodeId nodeId, unsigned int grantId)
 {
     Grant grant = { grantId, simTime() };
-    for (const auto& grant : ulGrants_[nodeId]) {
+    auto& grants = ulGrants_[nodeId];
+    // A grant is removed only when a UL MAC PDU for it arrives (ulMacPduArrived); a grant the UE
+    // does not use (nothing to send -- frequent with the emulated UL configured grant) stayed in
+    // this list forever, and the duplicate check below scanned the whole list on every grant.
+    // A grant not answered within ulGrantTimeout_ will never be: drop it (see doc/fixes 2026-09-23).
+    grants.erase(std::remove_if(grants.begin(), grants.end(),
+                                [&](const Grant& g) { return simTime() - g.sendTimestamp > ulGrantTimeout_; }),
+                 grants.end());
+    for (const auto& grant : grants) {
         if (grant.grantId == grantId)
             throw cRuntimeError("%s::grantSent - grant [%d] for nodeId [%hu] already present", pfmType.c_str(), grantId, num(nodeId));
     }
     EV_FATAL << NOW << " " << pfmType << "::grantSent - Added grant " << grantId << " for nodeId " << nodeId << endl;
-    ulGrants_[nodeId].push_back(grant);
+    grants.push_back(grant);
 }
 
 void PacketFlowObserverEnb::ulMacPduArrived(MacNodeId nodeId, unsigned int grantId)
@@ -685,9 +848,9 @@ void PacketFlowObserverEnb::ulMacPduArrived(MacNodeId nodeId, unsigned int grant
     EV_WARN << NOW << " " << pfmType << "::ulMacPduArrived - grant [" << grantId << "] for nodeId [" << nodeId << "] not present (possibly after handover)" << endl;
 }
 
-double PacketFlowObserverEnb::getDelayStatsPerUe(MacNodeId id)
+double PacketFlowObserverEnb::getDelayStatsPerUe(MacNodeId id, bool gbr)
 {
-    auto it = pdcpDelay_.find(id);
+    auto it = pdcpDelay_.find({id, gbr});
     if (it == pdcpDelay_.end()) {
         // this may occur after a handover, when data structures are cleared
         EV_FATAL << NOW << " " << pfmType << "::getDelayStatsPerUe - Delay Stats for Node Id " << id << " not present." << endl;
@@ -719,9 +882,9 @@ double PacketFlowObserverEnb::getUlDelayStatsPerUe(MacNodeId id)
     return delayMean;
 }
 
-void PacketFlowObserverEnb::resetDelayCounterPerUe(MacNodeId id)
+void PacketFlowObserverEnb::resetDelayCounterPerUe(MacNodeId id, bool gbr)
 {
-    auto it = pdcpDelay_.find(id);
+    auto it = pdcpDelay_.find({id, gbr});
     if (it == pdcpDelay_.end()) {
         // this may occur after a handover, when data structures are cleared
         EV_FATAL << NOW << " " << pfmType << "::resetDelayCounterPerUe - Delay Stats for Node Id " << id << " not present." << endl;
@@ -743,9 +906,9 @@ void PacketFlowObserverEnb::resetUlDelayCounterPerUe(MacNodeId id)
     it->second = { 0, 0 };
 }
 
-double PacketFlowObserverEnb::getThroughputStatsPerUe(MacNodeId id)
+double PacketFlowObserverEnb::getThroughputStatsPerUe(MacNodeId id, bool gbr)
 {
-    auto it = pdcpThroughput_.find(id);
+    auto it = pdcpThroughput_.find({id, gbr});
     if (it == pdcpThroughput_.end()) {
         // this may occur after a handover, when data structures are cleared
         EV_FATAL << NOW << " " << pfmType << "::getThroughputStatsPerUe - Throughput Stats for Node Id " << id << " not present." << endl;
@@ -761,9 +924,9 @@ double PacketFlowObserverEnb::getThroughputStatsPerUe(MacNodeId id)
     return throughput;
 }
 
-void PacketFlowObserverEnb::resetThroughputCounterPerUe(MacNodeId id)
+void PacketFlowObserverEnb::resetThroughputCounterPerUe(MacNodeId id, bool gbr)
 {
-    auto it = pdcpThroughput_.find(id);
+    auto it = pdcpThroughput_.find({id, gbr});
     if (it == pdcpThroughput_.end()) {
         EV_FATAL << NOW << " " << pfmType << "::resetThroughputCounterPerUe - Throughput Stats for Node Id " << id << " not present." << endl;
         return;
@@ -787,10 +950,12 @@ void PacketFlowObserverEnb::deleteUe(MacNodeId nodeId)
     }
 
     packetLossRate_.erase(nodeId);
-    pdcpDelay_.erase(nodeId);
-    pdcpThroughput_.erase(nodeId);
-    pktDiscardCounterPerUe_.erase(nodeId);
-    sduDataVolume_.erase(nodeId);
+    for (bool gbr : { false, true }) {
+        pdcpDelay_.erase({nodeId, gbr});
+        pdcpThroughput_.erase({nodeId, gbr});
+        pktDiscardCounterPerUe_.erase({nodeId, gbr});
+        sduDataVolume_.erase({nodeId, gbr});
+    }
 }
 
 double PacketFlowObserverEnb::getPdpcLossRate()
@@ -834,9 +999,9 @@ void PacketFlowObserverEnb::resetPdpcLossRates()
     }
 }
 
-uint64_t PacketFlowObserverEnb::getDataVolume(MacNodeId nodeId, Direction dir)
+uint64_t PacketFlowObserverEnb::getDataVolume(MacNodeId nodeId, Direction dir, bool gbr)
 {
-    auto node = sduDataVolume_.find(nodeId);
+    auto node = sduDataVolume_.find({nodeId, gbr});
     if (node == sduDataVolume_.end())
         return 0;
     if (dir == DL)
@@ -847,9 +1012,9 @@ uint64_t PacketFlowObserverEnb::getDataVolume(MacNodeId nodeId, Direction dir)
         throw cRuntimeError("PacketFlowObserverEnb::getDataVolume - Wrong direction");
 }
 
-void PacketFlowObserverEnb::resetDataVolume(MacNodeId nodeId, Direction dir)
+void PacketFlowObserverEnb::resetDataVolume(MacNodeId nodeId, Direction dir, bool gbr)
 {
-    auto node = sduDataVolume_.find(nodeId);
+    auto node = sduDataVolume_.find({nodeId, gbr});
     if (node == sduDataVolume_.end())
         return;
     if (dir == DL)
@@ -860,13 +1025,36 @@ void PacketFlowObserverEnb::resetDataVolume(MacNodeId nodeId, Direction dir)
         throw cRuntimeError("PacketFlowObserverEnb::getDataVolume - Wrong direction");
 }
 
-void PacketFlowObserverEnb::resetDataVolume(MacNodeId nodeId)
+void PacketFlowObserverEnb::resetDataVolume(MacNodeId nodeId, bool gbr)
 {
-    auto node = sduDataVolume_.find(nodeId);
+    auto node = sduDataVolume_.find({nodeId, gbr});
     if (node == sduDataVolume_.end())
         return;
     node->second.dlBits = 0;
     node->second.ulBits = 0;
+}
+
+void PacketFlowObserverEnb::finish()
+{
+    unsigned long pdcpStatus = 0, rlcPdusPerSdu = 0, rlcSdusPerPdu = 0, macSdusPerPdu = 0, bursts = 0, burstRlcPdus = 0, grants = 0;
+    for (const auto& [key, desc] : connectionMap_) {
+        pdcpStatus += desc.pdcpStatus_.size();
+        rlcPdusPerSdu += desc.rlcPdusPerSdu_.size();
+        rlcSdusPerPdu += desc.rlcSdusPerPdu_.size();
+        macSdusPerPdu += desc.macSdusPerPdu_.size();
+        bursts += desc.burstStatus_.size();
+        for (const auto& [id, b] : desc.burstStatus_)
+            burstRlcPdus += b.rlcPdu.size();
+    }
+    for (const auto& [node, v] : ulGrants_)
+        grants += v.size();
+    recordScalar("leftPdcpStatus", pdcpStatus);
+    recordScalar("leftRlcPdusPerSdu", rlcPdusPerSdu);
+    recordScalar("leftRlcSdusPerPdu", rlcSdusPerPdu);
+    recordScalar("leftMacSdusPerPdu", macSdusPerPdu);
+    recordScalar("leftBursts", bursts);
+    recordScalar("leftBurstRlcPdus", burstRlcPdus);
+    recordScalar("leftUlGrants", grants);
 }
 
 } //namespace

@@ -25,6 +25,7 @@ namespace simu5g {
 using namespace omnetpp;
 
 class BearerManagement;
+class LteMacEnb;
 
 /**
  * @brief Lower-layer RLC packet dispatcher.
@@ -48,17 +49,32 @@ class RlcMux : public cSimpleModule
 
     std::map<DrbKey, int> rxGateIndices_;  // DRB -> index of the toRxEntity gate serving it
 
-    typedef std::map<MacNodeId, Throughput> ULThroughputPerUE;
+    // Non-null only at the eNB side (this module also exists, unused for UL
+    // throughput, on the UE's own NIC -- RlcMux is a single shared class, no
+    // Enb/Ue split like PacketFlowObserverEnb/Ue). Resolved via dynamic_cast on
+    // the generic "macModule" sibling, since only LteMacEnb carries drbQosConfig.
+    LteMacEnb *macEnb_ = nullptr;
+
+    // true iff drbKey's DRB is configured as GBR (DrbQosEntry::gbr); always false
+    // at the UE side (macEnb_ == nullptr) or when there is no drbQosConfig at all.
+    bool isGbr(DrbKey drbKey) const;
+
+    typedef std::map<std::pair<MacNodeId, bool>, Throughput> ULThroughputPerUE;
     ULThroughputPerUE ulThroughput_;
+
+    // Same as ulThroughput_, per DRB (UE + DRB id) instead of per (UE, GBR bucket).
+    std::map<DrbKey, Throughput> ulThroughputPerDrb_;
 
   public:
     void registerRxEntity(DrbKey id, int gateIndex);
     void unregisterRxEntity(DrbKey id);
     void activeUeUL(std::set<MacNodeId> *ueSet);
 
-    void addUeThroughput(MacNodeId nodeId, Throughput throughput);
-    double getUeThroughput(MacNodeId nodeId);
-    void resetThroughputStats(MacNodeId nodeId);
+    void addUeThroughput(DrbKey drbKey, Throughput throughput);
+    double getUeThroughput(MacNodeId nodeId, bool gbr);
+    void resetThroughputStats(MacNodeId nodeId, bool gbr);
+    double getDrbThroughput(DrbKey drbKey);  // B/s, 0 with no samples
+    void resetDrbThroughput(DrbKey drbKey);
 
   protected:
     void initialize(int stage) override;

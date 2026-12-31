@@ -279,6 +279,11 @@ class LteMacBase : public cSimpleModule
     }
 
     // Returns the virtual buffer for a specific CID
+    // Timestamp of the head-of-line packet of an outgoing connection (0 if absent or empty).
+    // By MacCid (gNB: one per UE+LCID) or by LCID alone (UE: its own connections).
+    simtime_t getHolTimestamp(MacCid cid);
+    simtime_t getHolTimestampByLcid(LogicalCid lcid);
+
     LteMacBuffer* getMacBuffer(MacCid cid)
     {
         auto it = connDescOut_.find(cid);

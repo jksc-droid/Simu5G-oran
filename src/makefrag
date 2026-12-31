@@ -9,3 +9,27 @@ ifeq ($(PLATFORM),win32.x86_64)
   LDFLAGS += -lws2_32
   LDFLAGS += -Wl,-Xlink=-force:multiple
 endif
+
+#
+# E2 Agent (src/simu5g/apps/e2agent): links against the e2sim library (E2AP v02.00 +
+# SCTP) and its libe2sim_kpm.so / libe2sim_rc.so bridges (E2SM-KPM and E2SM-RC
+# encoding, respectively). Points at the local "h-release-paper-sdap-fixes" branch of
+# sim-e2-interface, not the upstream e2sim (which only speaks E2AP v01.00, rejected by
+# ric-plt-e2 -- see doc/fixes/2026-08-23-e2-ric-port.md). ASN_DISABLE_OER_SUPPORT is
+# required because this branch's ASN.1c headers include oer_decoder.h, which this tree
+# doesn't have.
+#
+E2SIM_PROJ = $(HOME)/sim-e2-interface-oran/e2sim
+CXXFLAGS += -D ASN_DISABLE_OER_SUPPORT \
+            -I$(E2SIM_PROJ)/src/base -I$(E2SIM_PROJ)/src/encoding -I$(E2SIM_PROJ)/src/SCTP \
+            -I$(E2SIM_PROJ)/src/DEF -I$(E2SIM_PROJ)/src/messagerouting -I$(E2SIM_PROJ)/src/ASN1c \
+            -I$(E2SIM_PROJ)/e2sm_examples/kpm_e2sm/bridge \
+            -I$(E2SIM_PROJ)/e2sm_examples/rc_e2sm/bridge
+LIBS += -L$(E2SIM_PROJ)/build -Wl,-rpath,$(E2SIM_PROJ)/build -le2sim_shared
+LIBS += -L$(E2SIM_PROJ)/e2sm_examples/kpm_e2sm/bridge/build -Wl,-rpath,$(E2SIM_PROJ)/e2sm_examples/kpm_e2sm/bridge/build -le2sim_kpm
+LIBS += -L$(E2SIM_PROJ)/e2sm_examples/rc_e2sm/bridge/build -Wl,-rpath,$(E2SIM_PROJ)/e2sm_examples/rc_e2sm/bridge/build -le2sim_rc
+# -lsctp resolves at link time (via the opp_env/nix toolchain's own lksctp-tools), but
+# the build/run environment's dynamic loader doesn't search /usr/lib/x86_64-linux-gnu by
+# default, so the system's libsctp.so.1 (Debian package libsctp1) isn't found at
+# runtime without an explicit rpath.
+LIBS += -L/usr/lib/x86_64-linux-gnu -Wl,-rpath,/usr/lib/x86_64-linux-gnu -lsctp

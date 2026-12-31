@@ -259,6 +259,31 @@ void LteMacEnb::macSduRequest()
     EV << "------ END LteMacEnb::macSduRequest ------\n";
 }
 
+unsigned int LteMacEnb::getBufferOccupancy(MacCid cid, Direction dir)
+{
+    if (dir == UL) {
+        auto it = bsrbuf_.find(cid);
+        return it == bsrbuf_.end() ? 0 : it->second->getQueueOccupancy();
+    }
+    auto it = connDescOut_.find(cid);
+    return (it == connDescOut_.end() || it->second.buffer == nullptr) ? 0 : it->second.buffer->getQueueOccupancy();
+}
+
+void LteMacEnb::injectVirtualBsr(MacCid cid, unsigned int bytes)
+{
+    if (bytes == 0)
+        return;
+    auto it = bsrbuf_.find(cid);
+    LteMacBuffer *bsrqueue = (it == bsrbuf_.end()) ? createBsrBuffer(cid) : it->second;
+    if (!bsrqueue->isEmpty())
+        return; // real backlog already reported
+    PacketInfo virtualBsr;
+    virtualBsr.first = bytes;
+    virtualBsr.second = NOW;
+    bsrqueue->pushBack(virtualBsr);
+    enbSchedulerUl_->backlog(cid);
+}
+
 LteMacBuffer* LteMacEnb::createBsrBuffer(MacCid cid)
 {
     // Create new BSR buffer
@@ -1013,6 +1038,19 @@ double LteMacEnb::getUtilization(Direction dir)
     }
 }
 
+double LteMacEnb::getUtilization(Direction dir, bool gbr)
+{
+    if (dir == DL) {
+        return enbSchedulerDl_->getUtilization(gbr) * 100;
+    }
+    else if (dir == UL) {
+        return enbSchedulerUl_->getUtilization(gbr) * 100;
+    }
+    else {
+        throw cRuntimeError("LteMacEnb::getSchedDiscipline(): unrecognized direction %d", (int)dir);
+    }
+}
+
 int LteMacEnb::getActiveUesNumber(Direction dir)
 {
     std::set<MacNodeId> activeUeSet;
@@ -1079,6 +1117,79 @@ int LteMacEnb::getActiveUesNumber(Direction dir)
     }
     else {
         throw cRuntimeError("LteMacEnb::getSchedDiscipline(): unrecognized direction %d", (int)dir);
+    }
+
+    return activeUeSet.size();
+}
+
+int LteMacEnb::getActiveUesNumber(Direction dir, bool gbr)
+{
+    std::set<MacNodeId> activeUeSet;
+    const std::map<DrbKey, DrbQosEntry> *qosMap = getDrbQosMap();
+
+    // precise per-DRB check for a MacCid (MAC/RLC buffers)
+    auto cidMatches = [&](MacCid cid) {
+        if (qosMap == nullptr)
+            return !gbr; // no QoS config at all -- everything is non-GBR
+        auto it = qosMap->find(DrbKey(cid.getNodeId(), lcidToDrbId(cid.getLcid())));
+        return (it != qosMap->end() && it->second.gbr) == gbr;
+    };
+    // coarse fallback for signals with no per-DRB granularity (HARQ buffers, UL
+    // RLC/PDCP active sets): does this UE have at least one DRB of this type?
+    auto ueHasType = [&](MacNodeId nodeId) {
+        if (qosMap == nullptr)
+            return !gbr;
+        for (const auto& [key, e] : *qosMap)
+            if (key.getNodeId() == nodeId && e.gbr == gbr)
+                return true;
+        return false;
+    };
+
+    if (dir == DL) {
+        for (auto& item : connDescOut_) {
+            if (item.second.queue->getQueueLength() != 0 && cidMatches(item.first))
+                activeUeSet.insert(item.first.getNodeId());
+        }
+
+        std::map<GHz, HarqTxBuffers> *harqBuffers = getHarqTxBuffers();
+        for (const auto& [carrierFreq, harqBuffer] : *harqBuffers) {
+            for (const auto& [nodeId, harqBufferPtr] : harqBuffer) {
+                if (harqBufferPtr->isHarqBufferActive() && ueHasType(nodeId))
+                    activeUeSet.insert(nodeId);
+            }
+        }
+
+        for (const auto& [cid, connInfo] : connDescOut_) {
+            if (!connInfo.buffer->isEmpty() && cidMatches(cid))
+                activeUeSet.insert(cid.getNodeId());
+        }
+    }
+    else if (dir == UL) {
+        for (const auto& [carrierFreq, harqRxBuffer] : harqRxBuffers_) {
+            for (const auto& [nodeId, harqBufferPtr] : harqRxBuffer) {
+                if (harqBufferPtr->isHarqBufferActive() && ueHasType(nodeId))
+                    activeUeSet.insert(nodeId);
+            }
+        }
+
+        auto *rlcMux = inet::findModuleFromPar<RlcMux>(par("rlcMuxModule"), this);
+        if (rlcMux != nullptr) {
+            std::set<MacNodeId> activeRlcUe;
+            rlcMux->activeUeUL(&activeRlcUe);
+            for (auto ue : activeRlcUe)
+                if (ueHasType(ue))
+                    activeUeSet.insert(ue);
+        }
+
+        auto *bm = inet::getModuleFromPar<BearerManagement>(par("bearerManagementModule"), this);
+        std::set<MacNodeId> activePdcpUe;
+        bm->pdcpActiveUeUL(&activePdcpUe);
+        for (auto ue : activePdcpUe)
+            if (ueHasType(ue))
+                activeUeSet.insert(ue);
+    }
+    else {
+        throw cRuntimeError("LteMacEnb::getActiveUesNumber(): unrecognized direction %d", (int)dir);
     }
 
     return activeUeSet.size();

@@ -101,6 +101,10 @@ enum SchedDiscipline
     ALLOCATOR_BESTFIT = 6;
     QOS_PF = 7;
     UNKNOWN_DISCIPLINE = 8;
+    // Extends QOS_PF with per-UE RIC CONTROL-set PRB quotas (see
+    // RicManagedScheduler.h) -- deliberately a separate discipline rather
+    // than a QOS_PF flag, so QOS_PF stays untouched.
+    RIC_MANAGED = 9;
 
 };
 

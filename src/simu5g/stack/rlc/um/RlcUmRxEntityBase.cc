@@ -52,7 +52,7 @@ void RlcUmRxEntityBase::handleBurst(BurstCheck event)
         if (isBurst_) {
             if ((t1_ - t2_) > TTI && rlcMux_ && flowControlInfo_) {
                 Throughput throughput = { totalBits_, (t1_ - t2_) };
-                rlcMux_->addUeThroughput(flowControlInfo_->getSourceId(), throughput);
+                rlcMux_->addUeThroughput(ctrlInfoToRxDrbKey(flowControlInfo_), throughput);
             }
             totalBits_ = 0;
             t2_ = 0;

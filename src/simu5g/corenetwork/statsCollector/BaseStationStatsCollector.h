@@ -56,15 +56,43 @@ class BaseStationStatsCollector : public cSimpleModule
 
     UeStatsCollectorMap ueCollectors_;
 
+    // Pushes the UE's GBR/non-GBR DRB presence (from mac_->getDrbQosMap()) into its
+    // UeStatsCollector, so its getters know whether to return -1 (no DRB of that
+    // type) instead of a blended value. Called on attach and handover.
+    void pushDrbGbrInfoToUe(MacNodeId ue, UeStatsCollector *ueCollector);
+
     // L2 Measures per EnodeB
     L2MeasBase dl_total_prb_usage_cell;
     L2MeasBase ul_total_prb_usage_cell;
+    L2MeasBase dl_nongbr_prb_usage_cell;
+    L2MeasBase ul_nongbr_prb_usage_cell;
+    L2MeasBase dl_gbr_prb_usage_cell;
+    L2MeasBase ul_gbr_prb_usage_cell;
     L2MeasBase number_of_active_ue_dl_nongbr_cell;
     L2MeasBase number_of_active_ue_ul_nongbr_cell;
+    L2MeasBase number_of_active_ue_dl_gbr_cell;
+    L2MeasBase number_of_active_ue_ul_gbr_cell;
     L2MeasBase dl_nongbr_pdr_cell;
     L2MeasBase ul_nongbr_pdr_cell;
+    L2MeasBase dl_gbr_pdr_cell;
+    L2MeasBase ul_gbr_pdr_cell;
 
-    // TODO insert signals for OMNeT++ statistics
+    // OMNeT++ signals -- so these cell-level L2 measures (pull-only API otherwise)
+    // also land in the .sca/.vec result files. Registered once at file scope (see
+    // .cc); NED @statistic declarations in BaseStationStatsCollector.ned decide
+    // how each is recorded.
+    static simsignal_t dlNonGbrPrbUsageCellSignal_;
+    static simsignal_t ulNonGbrPrbUsageCellSignal_;
+    static simsignal_t dlGbrPrbUsageCellSignal_;
+    static simsignal_t ulGbrPrbUsageCellSignal_;
+    static simsignal_t numberOfActiveUeDlNonGbrCellSignal_;
+    static simsignal_t numberOfActiveUeUlNonGbrCellSignal_;
+    static simsignal_t numberOfActiveUeDlGbrCellSignal_;
+    static simsignal_t numberOfActiveUeUlGbrCellSignal_;
+    static simsignal_t dlNonGbrPdrCellSignal_;
+    static simsignal_t ulNonGbrPdrCellSignal_;
+    static simsignal_t dlGbrPdrCellSignal_;
+    static simsignal_t ulGbrPdrCellSignal_;
 
     /*
      * timers:
@@ -141,28 +169,36 @@ class BaseStationStatsCollector : public cSimpleModule
      */
     void add_dl_total_prb_usage_cell();
     void add_ul_total_prb_usage_cell();
+    void add_dl_nongbr_prb_usage_cell();
+    void add_ul_nongbr_prb_usage_cell();
+    void add_dl_gbr_prb_usage_cell();
+    void add_ul_gbr_prb_usage_cell();
 
     /*
-     * It indicates the number of active UEs with UL/DL non-GBR
+     * It indicates the number of active UEs with UL/DL non-GBR/GBR
      * traffic, as defined in ETSI TS 136 314
      */
     void add_number_of_active_ue_dl_nongbr_cell();
     void add_number_of_active_ue_ul_nongbr_cell();
+    void add_number_of_active_ue_dl_gbr_cell();
+    void add_number_of_active_ue_ul_gbr_cell();
 
     /*
      * It indicates the packet discard rate in percentage of the
-     * UL/DL non-GBR traffic in a cell, as defined in ETSI
+     * UL/DL non-GBR/GBR traffic in a cell, as defined in ETSI
      * TS 136 314
      */
     void add_dl_nongbr_pdr_cell();
     void add_ul_nongbr_pdr_cell();
+    void add_dl_gbr_pdr_cell();
+    void add_ul_gbr_pdr_cell();
 
     /*
      * It indicates (in percentage) the PRB usage for total UL/DL
      * traffic, as defined in ETSI TS 136 314
      */
-    int get_dl_total_prb_usage_cell();
-    int get_ul_total_prb_usage_cell();
+    double get_dl_total_prb_usage_cell();
+    double get_ul_total_prb_usage_cell();
 
     // getters
     int get_dl_nongbr_prb_usage_cell();
@@ -177,28 +213,34 @@ class BaseStationStatsCollector : public cSimpleModule
     // save stats into UeCollectors
     void add_dl_nongbr_delay_perUser();
     void add_ul_nongbr_delay_perUser();
+    void add_dl_gbr_delay_perUser();
+    void add_ul_gbr_delay_perUser();
     void add_dl_nongbr_pdr_cell_perUser();
     void add_ul_nongbr_pdr_cell_perUser();
+    void add_dl_gbr_pdr_cell_perUser();
+    void add_ul_gbr_pdr_cell_perUser();
     void add_ul_nongbr_data_volume_ue_perUser();
     void add_dl_nongbr_data_volume_ue_perUser();
+    void add_ul_gbr_data_volume_ue_perUser();
+    void add_dl_gbr_data_volume_ue_perUser();
     void add_dl_nongbr_throughput_ue_perUser();
     void add_ul_nongbr_throughput_ue_perUser();
+    void add_ul_gbr_throughput_ue_perUser();
+    void add_dl_gbr_throughput_ue_perUser();
 
-    /* getters for GBR (Guaranteed Bit Rate) L2 measures.
-     * currently not implemented since the simulator does not
-     * handle them
-     */
-    int get_dl_gbr_prb_usage_cell() { return -1; }
-    int get_ul_gbr_prb_usage_cell() { return -1; }
+    // getters for GBR (Guaranteed Bit Rate) L2 measures. The preamble counters
+    // remain unimplemented (unrelated to GBR -- RACH preambles, never modeled).
+    int get_dl_gbr_prb_usage_cell();
+    int get_ul_gbr_prb_usage_cell();
     int get_received_dedicated_preambles_cell() { return -1; }
     int get_received_randomly_selected_preambles_low_range_cell() { return -1; }
     int get_received_randomly_selected_preambles_high_range_cell() { return -1; }
-    int get_number_of_active_ue_dl_gbr_cell() { return -1; }
-    int get_number_of_active_ue_ul_gbr_cell() { return -1; }
-    int get_dl_gbr_pdr_cell() { return -1; }
-    int get_ul_gbr_pdr_cell() { return -1; }
+    int get_number_of_active_ue_dl_gbr_cell();
+    int get_number_of_active_ue_ul_gbr_cell();
+    int get_dl_gbr_pdr_cell();
+    int get_ul_gbr_pdr_cell();
 
-    // reset structures to calculate the measure
+    // reset structures to calculate the measure (both GBR and non-GBR buckets)
     void resetDiscardCounterPerUe();
     void resetDelayCounterPerUe();
     void resetBytesCountersPerUe();

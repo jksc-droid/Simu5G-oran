@@ -23,6 +23,10 @@ class NrMacUe : public LteMacUeD2D
     NrMacUe();
 
   protected:
+    // Diagnostic: MAC PDUs (with their RLC PDUs) deleted because no HARQ process was free (see doc/fixes 2026-09-23)
+    unsigned long droppedNoHarqPdus_ = 0;
+    unsigned long droppedNoHarqSdus_ = 0;
+    void finish() override;
     /**
      * Main loop
      */

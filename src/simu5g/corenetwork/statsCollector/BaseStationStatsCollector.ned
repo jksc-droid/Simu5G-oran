@@ -46,5 +46,35 @@ module BaseStationStatsCollector like IStatsCollector
 
         @display("i=block/cogwheel");
         @class("BaseStationStatsCollector");
+
+        // GBR/non-GBR cell-level L2 measures, same values the RNI Service reads
+        // via get_*_{gbr,nongbr}_*_cell(), also recorded here so they land in
+        // .sca/.vec.
+        @signal[dlNonGbrPrbUsageCell];
+        @statistic[dlNonGbrPrbUsageCell](title="DL non-GBR PRB usage"; unit="%"; source="dlNonGbrPrbUsageCell"; record=mean,vector);
+        @signal[ulNonGbrPrbUsageCell];
+        @statistic[ulNonGbrPrbUsageCell](title="UL non-GBR PRB usage"; unit="%"; source="ulNonGbrPrbUsageCell"; record=mean,vector);
+        @signal[dlGbrPrbUsageCell];
+        @statistic[dlGbrPrbUsageCell](title="DL GBR PRB usage"; unit="%"; source="dlGbrPrbUsageCell"; record=mean,vector);
+        @signal[ulGbrPrbUsageCell];
+        @statistic[ulGbrPrbUsageCell](title="UL GBR PRB usage"; unit="%"; source="ulGbrPrbUsageCell"; record=mean,vector);
+
+        @signal[numberOfActiveUeDlNonGbrCell];
+        @statistic[numberOfActiveUeDlNonGbrCell](title="Number of active DL non-GBR UEs"; source="numberOfActiveUeDlNonGbrCell"; record=mean,vector);
+        @signal[numberOfActiveUeUlNonGbrCell];
+        @statistic[numberOfActiveUeUlNonGbrCell](title="Number of active UL non-GBR UEs"; source="numberOfActiveUeUlNonGbrCell"; record=mean,vector);
+        @signal[numberOfActiveUeDlGbrCell];
+        @statistic[numberOfActiveUeDlGbrCell](title="Number of active DL GBR UEs"; source="numberOfActiveUeDlGbrCell"; record=mean,vector);
+        @signal[numberOfActiveUeUlGbrCell];
+        @statistic[numberOfActiveUeUlGbrCell](title="Number of active UL GBR UEs"; source="numberOfActiveUeUlGbrCell"; record=mean,vector);
+
+        @signal[dlNonGbrPdrCell];
+        @statistic[dlNonGbrPdrCell](title="DL non-GBR cell packet discard rate"; unit="ppm"; source="dlNonGbrPdrCell"; record=mean,vector);
+        @signal[ulNonGbrPdrCell];
+        @statistic[ulNonGbrPdrCell](title="UL non-GBR cell packet discard rate"; unit="ppm"; source="ulNonGbrPdrCell"; record=mean,vector);
+        @signal[dlGbrPdrCell];
+        @statistic[dlGbrPdrCell](title="DL GBR cell packet discard rate"; unit="ppm"; source="dlGbrPdrCell"; record=mean,vector);
+        @signal[ulGbrPdrCell];
+        @statistic[ulGbrPdrCell](title="UL GBR cell packet discard rate"; unit="ppm"; source="ulGbrPdrCell"; record=mean,vector);
 }
 

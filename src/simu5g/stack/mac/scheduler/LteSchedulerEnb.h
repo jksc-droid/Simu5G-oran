@@ -45,6 +45,11 @@ class LteSchedulerEnb : public cSimpleModule
     friend class LteMaxCiComp;
     friend class LteAllocatorBestFit;
     friend class QoSAwareScheduler;
+    // C++ friendship isn't inherited -- RicManagedScheduler needs its own
+    // grant here even though it subclasses QoSAwareScheduler (see
+    // RicManagedScheduler.h for why it can't just reuse the base's
+    // prepareSchedule() instead of duplicating it).
+    friend class RicManagedScheduler;
 
   protected:
 
@@ -102,6 +107,9 @@ class LteSchedulerEnb : public cSimpleModule
     // Codeword list
     LteMacAllocatedCws allocatedCws_;
 
+    // PRBs allocated by the last scheduleGrant() call (read by RicManagedScheduler for its per-DRB counters)
+    unsigned int lastGrantBlocks_ = 0;
+
     // Pointer to Harq Tx Buffers (that are in LteMacBase)
     std::map<GHz, HarqTxBuffers> *harqTxBuffers_ = nullptr;
 
@@ -121,6 +129,22 @@ class LteSchedulerEnb : public cSimpleModule
 
     // @author Alessandro Noferi
     double utilization_ = 0; // it records the utilization in the last TTI
+
+    // Blocks granted this TTI, split by whether the grant's DRB (see isGbrCid())
+    // is GBR or non-GBR (DrbQosEntry::gbr). Reset at the start of schedule(),
+    // accumulated in scheduleGrant()/scheduleGrantBackground(). Retransmissions
+    // (schedulePerAcidRtx/scheduleBgRtx) carry no per-DRB identity (a HARQ TB can
+    // concatenate PDUs of different DRBs), so they are always counted as non-GBR --
+    // a known, documented approximation (retransmissions are typically rarer for
+    // GBR flows, which are configured with a tighter target PER).
+    unsigned int gbrAllocatedBlocksTTI_ = 0;
+    unsigned int nonGbrAllocatedBlocksTTI_ = 0;
+    double gbrUtilization_ = 0;
+    double nonGbrUtilization_ = 0;
+
+    // true iff cid's DRB is configured as GBR (DrbQosEntry::gbr); false for
+    // non-GBR or when there is no drbQosConfig at all for this cell
+    bool isGbrCid(MacCid cid) const;
 
   public:
 
@@ -192,6 +216,14 @@ class LteSchedulerEnb : public cSimpleModule
     double getUtilization()
     {
         return utilization_;
+    }
+
+    /**
+     * Gets the GBR or non-GBR utilization in the last TTI; see gbrUtilization_.
+     */
+    double getUtilization(bool gbr)
+    {
+        return gbr ? gbrUtilization_ : nonGbrUtilization_;
     }
 
     /**

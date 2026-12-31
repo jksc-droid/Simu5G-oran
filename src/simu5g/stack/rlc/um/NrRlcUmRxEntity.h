@@ -48,6 +48,7 @@ class NrRlcUmRxEntity : public RlcUmRxEntityBase
     std::deque<std::pair<simtime_t, unsigned int>> recentCompleteSduQueue_;
 
     unsigned int totalPduRcvdBytes_ = 0;
+    unsigned long nCompleteSdus_ = 0, nDupCompleteSdus_ = 0;  // diagnostic, see finish()
 
     // Emit this bearer's delay and throughput statistics for a received PDU or a
     // delivered SDU, in the D2D or the infrastructure variant.
@@ -61,6 +62,7 @@ class NrRlcUmRxEntity : public RlcUmRxEntityBase
     bool isEmpty() const override;
 
     void handleMessage(cMessage *msg) override;
+    void finish() override;
 
   protected:
     void initMode(LteMacBase *mac) override;

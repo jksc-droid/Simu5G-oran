@@ -44,7 +44,9 @@ bool RlcUmReceptionBuffer::handleSegment(uint32_t sn, uint32_t totalLen, uint32_
     // At init: lowerBound=2048, RX_Next_Reassembly=0.
     // For SN=0: (0 >= 2048 || 0 < 0) is FALSE. SN=0 is NOT discarded.
 
+    nSegments++;
     if (isDiscardable) {
+        nDiscardAlreadyReassembled++;
         EV << "[RLC UM RX] Discarding SN=" << sn << " (Already Reassembled)" << std::endl;
         delete ptr;
         return false;
@@ -71,6 +73,7 @@ bool RlcUmReceptionBuffer::handleSegment(uint32_t sn, uint32_t totalLen, uint32_
 
     // 5.2.2.2.3: Actions when placed in buffer
     if (isNowComplete) {
+        nCompleted++;
         //We need to point to null, because it will be delivered and may be freed
         it->second.sduPointer=nullptr;
         if (sn == RX_Next_Reassembly) {
@@ -93,6 +96,7 @@ bool RlcUmReceptionBuffer::handleSegment(uint32_t sn, uint32_t totalLen, uint32_
 void RlcUmReceptionBuffer::discardOutsideWindow() {
     for (auto it = sduBuffer.begin(); it != sduBuffer.end(); ) {
         if (!isWithinWindow(it->first)) {
+            nDiscardOutsideWindow++;
             if (it->second.sduPointer) {
                 delete it->second.sduPointer;
                 it->second.sduPointer=nullptr;
@@ -152,9 +156,11 @@ void RlcUmReceptionBuffer::onTimerExpiry() {
     RX_Next_Reassembly = RX_Timer_Trigger;
     updateNextReassembly();
 
+    nTimerExpiry++;
     // Discard all segments with SN < updated RX_Next_Reassembly
     for (auto it = sduBuffer.begin(); it != sduBuffer.end(); ) {
         if (isSnLessThan(it->first, RX_Next_Reassembly)) {
+            nDiscardTimer++;
             if (it->second.sduPointer) {
                 delete it->second.sduPointer;
                 it->second.sduPointer=nullptr;

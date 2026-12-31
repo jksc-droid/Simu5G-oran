@@ -34,6 +34,19 @@ class LteMacEnbD2D : public LteMacEnb
     // DRB QoS map (DrbKey -> QoS entry), parsed from drbQosConfig parameter
     std::map<DrbKey, DrbQosEntry> drbQosMap_;
 
+    // Per-UE RRM policy map, set at runtime via RIC CONTROL (see
+    // E2AgentApp::onControlRequest / setRrmPolicy() below) -- unlike
+    // drbQosMap_, never populated from a NED parameter.
+    std::map<MacNodeId, RrmPolicy> rrmPolicyMap_;
+
+    // Per-DRB RRM policy map (UE + DRB), same runtime-only lifecycle as
+    // rrmPolicyMap_. A DRB entry here overrides the UE-wide policy for that
+    // DRB only; DRBs without an entry fall back to the UE-wide one.
+    std::map<DrbKey, RrmPolicy> rrmDrbPolicyMap_;
+
+    // Per-DRB scheduling counters, written by RicManagedScheduler, read/reset by RicPolicySweepApp.
+    std::map<DrbKey, RrmSchedStats> rrmSchedStats_;
+
     /*
      * Stores the mirrored status of H-ARQ buffers for D2D transmissions.
      * The key value of the map is the pair <sender,receiver> of the D2D flow
@@ -146,6 +159,41 @@ class LteMacEnbD2D : public LteMacEnb
     // Get DRB QoS map (DrbKey -> QoS entry)
     const std::map<DrbKey, DrbQosEntry> *getDrbQosMap() override {
         return drbQosMap_.empty() ? nullptr : &drbQosMap_;
+    }
+
+    // Get the per-UE RRM policy map (set via RIC CONTROL). Unlike
+    // getDrbQosMap(), never returns nullptr for "empty" -- drbQosMap_ is
+    // fully populated (from a NED parameter) before any scheduler is
+    // constructed, so "empty" there really means "no config, ever". This
+    // map is instead populated later, by E2AgentApp (initialize() runs at
+    // INITSTAGE_LAST, after RicManagedScheduler already exists and cached
+    // whatever this returned). Returning nullptr while empty would have the
+    // caller cache that null forever, permanently blind to policies applied
+    // after construction -- always return the (stable-address) map itself,
+    // empty or not, so a cached pointer keeps seeing live updates.
+    const std::map<MacNodeId, RrmPolicy> *getRrmPolicyMap() override {
+        return &rrmPolicyMap_;
+    }
+
+    // Set/replace a UE's RRM policy (called by E2AgentApp when a RIC CONTROL
+    // request decodes successfully). Not virtual: only E2AgentApp calls this,
+    // resolved directly to LteMacEnbD2D via its own macModule NED parameter.
+    void setRrmPolicy(MacNodeId ue, const RrmPolicy &policy) {
+        rrmPolicyMap_[ue] = policy;
+    }
+
+    // Per-DRB variant: applies only to that UE's DRB (see rrmDrbPolicyMap_).
+    // Same stable-address contract as getRrmPolicyMap().
+    const std::map<DrbKey, RrmPolicy> *getRrmDrbPolicyMap() override {
+        return &rrmDrbPolicyMap_;
+    }
+
+    std::map<DrbKey, RrmSchedStats> *getRrmSchedStats() override {
+        return &rrmSchedStats_;
+    }
+
+    void setRrmPolicy(MacNodeId ue, DrbId drb, const RrmPolicy &policy) {
+        rrmDrbPolicyMap_[DrbKey(ue, drb)] = policy;
     }
 
 };

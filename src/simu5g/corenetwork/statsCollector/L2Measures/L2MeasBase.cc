@@ -24,6 +24,7 @@ void L2MeasBase::init(std::string name, int period, bool movingAverage)
     index_ = 0;
     sum_ = 0;
     mean_ = 0;
+    meanPrecise_ = 0;
     movingAverage_ = movingAverage;
 }
 
@@ -42,6 +43,7 @@ void L2MeasBase::addValue(double value) {
 
     if (movingAverage_ || index_ == period_) { // compute mean
         mean_ = computeMean();
+        meanPrecise_ = computeMeanPrecise();
         //outVector_.record(mean_);
         //histogram_.collect(mean_);
     }
@@ -64,6 +66,23 @@ int L2MeasBase::getMean()
     return mean_;
 }
 
+double L2MeasBase::computeMeanPrecise()
+{
+    if (index_ == 0)
+        return 0;
+    if (!movingAverage_ && size_ < period_) // not enough data
+        return 0;
+    else {
+        double mean = sum_ / size_;
+        return mean < 0 ? 0 : mean;
+    }
+}
+
+double L2MeasBase::getMeanPrecise()
+{
+    return meanPrecise_;
+}
+
 void L2MeasBase::reset()
 {
     lastValue_ = 0;
@@ -72,6 +91,7 @@ void L2MeasBase::reset()
     index_ = 0;
     sum_ = 0;
     mean_ = 0;
+    meanPrecise_ = 0;
 }
 
 } //namespace

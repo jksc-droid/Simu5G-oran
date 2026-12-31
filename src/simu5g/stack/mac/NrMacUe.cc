@@ -559,6 +559,8 @@ void NrMacUe::macPduMake(MacCid cid)
             // txAcid has HARQ_NONE for non-fillable codeword, acid otherwise
             if (txList.second.empty()) {
                 EV << "NrMacUe() : no available process for this MAC pdu in TxHarqBuffer" << endl;
+                droppedNoHarqPdus_++;
+                droppedNoHarqSdus_ += macPkt->peekAtFront<LteMacPdu>()->getSduArraySize();
                 delete macPkt;
             }
             else {
@@ -568,6 +570,13 @@ void NrMacUe::macPduMake(MacCid cid)
             }
         }
     }
+}
+
+void NrMacUe::finish()
+{
+    LteMacUeD2D::finish();
+    recordScalar("diagDroppedNoHarqPdus", droppedNoHarqPdus_);
+    recordScalar("diagDroppedNoHarqSdus", droppedNoHarqSdus_);
 }
 
 } //namespace

@@ -314,6 +314,7 @@ void Ip2Nic::analyzePacket(inet::Packet *pkt, Ipv4Address srcAddr, Ipv4Address d
 {
     // --- Common preamble ---
     auto lteInfo = pkt->addTagIfAbsent<FlowControlInfo>();
+    lteInfo->setTypeOfService(typeOfService);
 
     // Traffic category, RLC type (skipped when SDAP handles DRB/RLC assignment)
     if (!hasSdap_) {

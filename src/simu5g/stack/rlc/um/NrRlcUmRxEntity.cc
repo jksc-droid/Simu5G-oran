@@ -116,9 +116,11 @@ void NrRlcUmRxEntity::enque(cPacket *pktAux)
         }
         if (recentCompleteSduSet_.find(sno) != recentCompleteSduSet_.end()) {
             EV << NOW << " NrRlcUmRxEntity::enqueNr - discarding duplicate complete SDU (snoMainPacket " << sno << ")" << endl;
+            nDupCompleteSdus_++;
             delete pktSdu;
         }
         else {
+            nCompleteSdus_++;
             recentCompleteSduSet_.insert(sno);
             recentCompleteSduQueue_.emplace_back(NOW, sno);
             ttiBits_ += sduLength;   // UL burst accounting
@@ -203,6 +205,19 @@ void NrRlcUmRxEntity::rlcHandleD2DModeSwitch(bool oldConnection, bool oldMode, b
 bool NrRlcUmRxEntity::isEmpty() const
 {
     return sduBuffer == nullptr || sduBuffer->isEmpty();
+}
+
+void NrRlcUmRxEntity::finish()
+{
+    // Diagnostic: fate of every received PDU / SDU (see doc/fixes 2026-09-23)
+    recordScalar("diagCompleteSdus", nCompleteSdus_);
+    recordScalar("diagDupCompleteSdus", nDupCompleteSdus_);
+    recordScalar("diagSegments", sduBuffer->nSegments);
+    recordScalar("diagReassembledSdus", sduBuffer->nCompleted);
+    recordScalar("diagDiscardAlreadyReassembled", sduBuffer->nDiscardAlreadyReassembled);
+    recordScalar("diagDiscardOutsideWindow", sduBuffer->nDiscardOutsideWindow);
+    recordScalar("diagDiscardTimer", sduBuffer->nDiscardTimer);
+    recordScalar("diagTimerExpiry", sduBuffer->nTimerExpiry);
 }
 
 } //namespace

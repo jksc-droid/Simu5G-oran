@@ -23,6 +23,7 @@
 #include "simu5g/stack/mac/scheduling_modules/LteMaxCiComp.h"
 #include "simu5g/stack/mac/scheduling_modules/LteAllocatorBestFit.h"
 #include "simu5g/stack/mac/scheduling_modules/QoSAwareScheduler.h"
+#include "simu5g/stack/mac/scheduling_modules/RicManagedScheduler.h"
 #include "simu5g/stack/mac/buffer/LteMacBuffer.h"
 #include "simu5g/stack/mac/buffer/LteMacQueue.h"
 #include "simu5g/stack/phy/LtePhyBase.h"
@@ -102,6 +103,8 @@ std::map<GHz, LteMacScheduleList> *LteSchedulerEnb::schedule()
 
     // clean the allocator
     resetAllocator();
+    gbrAllocatedBlocksTTI_ = 0;
+    nonGbrAllocatedBlocksTTI_ = 0;
 
     // schedule one carrier at a time
     LteScheduler *scheduler = nullptr;
@@ -223,6 +226,7 @@ unsigned int LteSchedulerEnb::scheduleGrant(MacCid cid, unsigned int bytes, bool
 
     unsigned int totalAllocatedBytes = 0;  // total allocated data (in bytes)
     unsigned int totalAllocatedBlocks = 0; // total allocated data (in blocks)
+    lastGrantBlocks_ = 0;
 
     // === Perform normal operation for grant === //
 
@@ -388,9 +392,15 @@ unsigned int LteSchedulerEnb::scheduleGrant(MacCid cid, unsigned int bytes, bool
                             b, (*bandLim).at(i).limit_.at(cw), uBlocks);
             }
 
-            // update the counter of bytes to be served
-            toServe = (uBytes > toServe) ? 0 : toServe - uBytes;
-            queueLength = (uBytes > toServe) ? 0 : queueLength - uBytes;
+            // update the counter of bytes to be served. Both counters are decremented by the same
+            // uBytes, each against its own value: the original code updated toServe first and then
+            // compared uBytes against the *already decremented* toServe for queueLength, zeroing
+            // queueLength (-> active = false below) whenever the grant was bounded by the requested
+            // bytes rather than by the queue. On DL that dropped still-backlogged CIDs from the
+            // active set until their next SDU arrival (UL hides it: every BSR re-activates the CID).
+            // See doc/fixes/2026-09-22-drl-dataset-per-direction-policy.md.
+            queueLength = (uBytes >= queueLength) ? 0 : queueLength - uBytes;
+            toServe = (uBytes >= toServe) ? 0 : toServe - uBytes;
             if (toServe == 0) {
                 // all bytes booked, go to allocation
                 stop = true;
@@ -527,6 +537,10 @@ unsigned int LteSchedulerEnb::scheduleGrant(MacCid cid, unsigned int bytes, bool
 
     EV << "LteSchedulerEnb::grant Total allocation: " << totalAllocatedBytes << " bytes, " << totalAllocatedBlocks << " blocks" << endl;
     EV << "LteSchedulerEnb::grant --------------------::[  END GRANT  ]::--------------------" << endl;
+
+    if (totalAllocatedBlocks > 0)
+        (isGbrCid(cid) ? gbrAllocatedBlocksTTI_ : nonGbrAllocatedBlocksTTI_) += totalAllocatedBlocks;
+    lastGrantBlocks_ = totalAllocatedBlocks;
 
     return totalAllocatedBytes;
 }
@@ -777,6 +791,9 @@ unsigned int LteSchedulerEnb::scheduleGrantBackground(MacCid bgCid, unsigned int
     EV << "LteSchedulerEnb::grant Total allocation: " << totalAllocatedBytes << " bytes, " << totalAllocatedBlocks << " blocks" << endl;
     EV << "LteSchedulerEnb::grant --------------------::[  END GRANT  ]::--------------------" << endl;
 
+    // background UEs carry no QoS/DRB concept -- always non-GBR
+    nonGbrAllocatedBlocksTTI_ += totalAllocatedBlocks;
+
     return totalAllocatedBytes;
 }
 
@@ -944,11 +961,29 @@ LteScheduler *LteSchedulerEnb::getScheduler(SchedDiscipline discipline)
             scheduler->setDrbQosMap(mac_->getDrbQosMap());
             return scheduler;
         }
+        case RIC_MANAGED: {
+            auto *scheduler = new RicManagedScheduler(binder_, mac_->par("pfAlpha").doubleValue());
+            scheduler->setDrbQosMap(mac_->getDrbQosMap());
+            scheduler->setRrmPolicyMap(mac_->getRrmPolicyMap());
+            scheduler->setRrmDrbPolicyMap(mac_->getRrmDrbPolicyMap());
+            scheduler->setRrmSchedStats(mac_->getRrmSchedStats());
+            scheduler->setPfMode(!strcmp(mac_->par("ricSharingMode").stringValue(), "PF"));
+            return scheduler;
+        }
 
         default:
             throw cRuntimeError("LteScheduler not recognized");
             return nullptr;
     }
+}
+
+bool LteSchedulerEnb::isGbrCid(MacCid cid) const
+{
+    const std::map<DrbKey, DrbQosEntry> *qosMap = mac_->getDrbQosMap();
+    if (qosMap == nullptr)
+        return false; // no drbQosConfig at all for this cell -- everything is non-GBR
+    auto it = qosMap->find(DrbKey(cid.getNodeId(), mac_->lcidToDrbId(cid.getLcid())));
+    return it != qosMap->end() && it->second.gbr;
 }
 
 void LteSchedulerEnb::resourceBlockStatistics(bool sleep)
@@ -966,6 +1001,7 @@ void LteSchedulerEnb::resourceBlockStatistics(bool sleep)
 
     double allocatedBlocks = 0;
     unsigned int antenna = 0;
+    utilization_ = 0;   // reset -- reflects only this TTI, not an unbounded accumulation
 
     // For each antenna (MACRO/RUs)
     for (auto num : *planeIt) {
@@ -973,9 +1009,33 @@ void LteSchedulerEnb::resourceBlockStatistics(bool sleep)
 
         // collect the antenna utilization for the current Layer
         utilization_ += (double)(num);
+        antenna++;
     }
 
-    utilization_ /= (((double)(antenna)) * ((double)resourceBlocks_));
+    if (antenna > 0) {
+        utilization_ /= (((double)(antenna)) * ((double)resourceBlocks_));
+
+        // gbrAllocatedBlocksTTI_/nonGbrAllocatedBlocksTTI_ are accumulated by
+        // scheduleGrant()/scheduleGrantBackground(), which cover ordinary
+        // transmissions but not retransmissions (schedulePerAcidRtx/scheduleBgRtx
+        // in LteSchedulerEnbDl/Ul allocate directly on the allocator_, with no
+        // per-DRB identity available -- a HARQ TB being retransmitted can
+        // concatenate PDUs from different DRBs). Rather than instrumenting every
+        // retransmission call site, fold whatever the allocator recorded beyond
+        // the tracked total into non-GBR here, so gbrUtilization_+nonGbrUtilization_
+        // always equals utilization_ exactly (an approximation documented in
+        // doc/fixes -- retransmissions are typically rarer for GBR flows, which
+        // are configured with a tighter target PER).
+        double denom = ((double)antenna) * ((double)resourceBlocks_);
+        unsigned int trackedBlocks = gbrAllocatedBlocksTTI_ + nonGbrAllocatedBlocksTTI_;
+        double untrackedBlocks = (allocatedBlocks > trackedBlocks) ? (allocatedBlocks - trackedBlocks) : 0;
+        gbrUtilization_ = gbrAllocatedBlocksTTI_ / denom;
+        nonGbrUtilization_ = (nonGbrAllocatedBlocksTTI_ + untrackedBlocks) / denom;
+    }
+    else {
+        gbrUtilization_ = 0;
+        nonGbrUtilization_ = 0;
+    }
 
     if (direction_ == DL)
         mac_->emit(avgServedBlocksDlSignal_, allocatedBlocks);

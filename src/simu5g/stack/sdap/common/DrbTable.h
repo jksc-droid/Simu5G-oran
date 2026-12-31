@@ -50,6 +50,13 @@ class DrbTable
     // Default DRB for a given nodeId (gNB: per-UE; UE: NODEID_NONE)
     const DrbConfig* getDefaultDrb(MacNodeId nodeId) const;
 
+    // QFI of the default DRB for a given nodeId (first entry of its
+    // qfiList), or -1 if there is no default DRB or it has no QFI mapped.
+    // A UE can have QFIs spread across more than one DRB (e.g. a non-default
+    // DRB carrying a different flow); this reports only the primary/default
+    // one, for callers (E2SM-KPM Style 2) that need a single scalar.
+    int getDefaultDrbQfi(MacNodeId nodeId) const;
+
     // UE shortcut: default DRB (NODEID_NONE)
     const DrbConfig* getDefaultDrb() const { return ueDefaultDrb_; }
 

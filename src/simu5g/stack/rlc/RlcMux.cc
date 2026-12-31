@@ -15,10 +15,13 @@
 #include "simu5g/stack/rlc/um/RlcUmRxEntityBase.h"
 #include "simu5g/stack/rrc/BearerManagement.h"
 #include "simu5g/common/LteControlInfoTags_m.h"
+#include "simu5g/common/InitStages.h"
 #include <inet/networklayer/common/NetworkInterface.h>
 #include "simu5g/stack/rrc/D2DModeSwitchNotification_m.h"
 #include "simu5g/stack/mac/packet/LteMacSduRequest.h"
 #include "simu5g/stack/rlc/packet/PdcpTrackingTag_m.h"
+#include "simu5g/stack/mac/LteMacBase.h"
+#include "simu5g/stack/mac/LteMacEnb.h"
 
 namespace simu5g {
 
@@ -38,6 +41,12 @@ void RlcMux::initialize(int stage)
         hasD2DSupport_ = inet::getContainingNicModule(this)->par("d2dCapable").boolValue();
 
         WATCH_MAP(rxGateIndices_);
+    }
+    else if (stage == INITSTAGE_SIMU5G_POSTLOCAL) {
+        // Resolved after INITSTAGE_LOCAL, where LteMacEnbD2D populates drbQosMap_ --
+        // matches the pattern already used by PacketFlowObserverEnb::isGbr().
+        LteMacBase *mac = inet::getModuleFromPar<LteMacBase>(par("macModule"), this);
+        macEnb_ = dynamic_cast<LteMacEnb *>(mac); // non-null only at the eNB side
     }
 }
 
@@ -141,22 +150,50 @@ void RlcMux::activeUeUL(std::set<MacNodeId> *ueSet)
     }
 }
 
-void RlcMux::addUeThroughput(MacNodeId nodeId, Throughput throughput)
+bool RlcMux::isGbr(DrbKey drbKey) const
 {
-    auto& nodeUlThroughput = ulThroughput_[nodeId];
-    nodeUlThroughput.pktSizeCount += throughput.pktSizeCount;
-    nodeUlThroughput.time += throughput.time;
+    if (macEnb_ == nullptr)
+        return false; // UE side: no drbQosConfig concept here
+    const std::map<DrbKey, DrbQosEntry> *qosMap = macEnb_->getDrbQosMap();
+    if (qosMap == nullptr)
+        return false; // no drbQosConfig at all for this cell -- everything is non-GBR
+    auto it = qosMap->find(drbKey);
+    return it != qosMap->end() && it->second.gbr;
 }
 
-double RlcMux::getUeThroughput(MacNodeId nodeId)
+void RlcMux::addUeThroughput(DrbKey drbKey, Throughput throughput)
 {
-    ULThroughputPerUE::iterator it = ulThroughput_.find(nodeId);
+    auto& nodeUlThroughput = ulThroughput_[{drbKey.getNodeId(), isGbr(drbKey)}];
+    nodeUlThroughput.pktSizeCount += throughput.pktSizeCount;
+    nodeUlThroughput.time += throughput.time;
+
+    auto& drbUlThroughput = ulThroughputPerDrb_[drbKey];
+    drbUlThroughput.pktSizeCount += throughput.pktSizeCount;
+    drbUlThroughput.time += throughput.time;
+}
+
+double RlcMux::getDrbThroughput(DrbKey drbKey)
+{
+    auto it = ulThroughputPerDrb_.find(drbKey);
+    if (it == ulThroughputPerDrb_.end() || it->second.time.dbl() == 0)
+        return 0;
+    return it->second.pktSizeCount / it->second.time.dbl();
+}
+
+void RlcMux::resetDrbThroughput(DrbKey drbKey)
+{
+    ulThroughputPerDrb_.erase(drbKey);
+}
+
+double RlcMux::getUeThroughput(MacNodeId nodeId, bool gbr)
+{
+    ULThroughputPerUE::iterator it = ulThroughput_.find({nodeId, gbr});
     return it == ulThroughput_.end() ? 0 : it->second.pktSizeCount / it->second.time.dbl();
 }
 
-void RlcMux::resetThroughputStats(MacNodeId nodeId)
+void RlcMux::resetThroughputStats(MacNodeId nodeId, bool gbr)
 {
-    auto& nodeUlThroughput = ulThroughput_[nodeId];
+    auto& nodeUlThroughput = ulThroughput_[{nodeId, gbr}];
     nodeUlThroughput.pktSizeCount = 0;
     nodeUlThroughput.time = 0;
 }

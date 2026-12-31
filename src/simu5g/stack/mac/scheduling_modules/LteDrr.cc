@@ -13,6 +13,8 @@
 #include "simu5g/stack/mac/scheduling_modules/LteDrr.h"
 #include "simu5g/stack/mac/scheduler/LteSchedulerEnb.h"
 
+#include <algorithm>
+
 namespace simu5g {
 
 using namespace omnetpp;
@@ -130,9 +132,6 @@ void LteDrr::updateSchedulingInfo()
     else
         throw cRuntimeError("LteDrr::updateSchedulingInfo invalid direction");
 
-    // Select the minimum rate and MAC SDU size.
-    double minSize = 0;
-    double minRate = 0;
     for (MacCid cid : activeCids) {
         MacNodeId nodeId = cid.getNodeId();
         bool eligible = true;
@@ -145,16 +144,15 @@ void LteDrr::updateSchedulingInfo()
             if (info.readCqiVector()[i] == 0)
                 eligible = false;
         }
-        if (minRate == 0 /* || pars.minReservedRate_ < minRate*/)
-//                TODO add connections parameters and fix this value
-            minRate = 500;
-        if (minSize == 0 /*|| pars.maxBurst_ < minSize */)
-            minSize = 160; // pars.maxBurst_;
-
-        // Compute the quanta. If descriptors do not exist they are created.
+        // Quantum: what the whole cell carries for this UE in one TTI, so that in its turn a connection
+        // can use every PRB that is free. It used to be a fixed 160 bytes: as a UE gets one grant per TTI,
+        // that capped each UE at 160 B/TTI (1.28 Mb/s at 1 ms, 10.24 Mb/s at 0.125 ms) on an idle cell.
+        // If descriptors do not exist they are created.
         // The values of the other fields, e.g., active status, are not changed.
-
-        drrMap_[cid].quantum_ = (unsigned int)(ceil((/*pars.minReservedRate_*/ 500 / minRate) * minSize));
+        LteMacEnb *mac = eNbScheduler_->mac_;
+        unsigned int fullBand = eligible ? mac->getCellInfo()->getNumBands()
+                * mac->getAmc()->computeBytesOnNRbs(nodeId, Band(0), 1, direction_, carrierFrequency_) : 0;
+        drrMap_[cid].quantum_ = std::max(160u, fullBand);
         drrMap_[cid].eligible_ = eligible;
     }
 }

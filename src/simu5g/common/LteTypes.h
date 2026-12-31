@@ -43,7 +43,7 @@ namespace simu5g {
 #define SIMU5G_STRONG_TYPEDEF(TypeName, UnderlyingType) \
     enum class TypeName : UnderlyingType {}; \
     inline UnderlyingType num(TypeName id) { return static_cast<UnderlyingType>(id); } \
-    inline std::ostream& operator<<(std::ostream& os, TypeName id) { os << static_cast<UnderlyingType>(id); return os; } \
+    inline std::ostream& operator<<(std::ostream& os, TypeName id) { os << +static_cast<UnderlyingType>(id); return os; } \
     inline void doParsimPacking(omnetpp::cCommBuffer *buffer, TypeName d) { buffer->pack(num(d)); } \
     inline void doParsimUnpacking(omnetpp::cCommBuffer *buffer, TypeName& d) { UnderlyingType tmp; buffer->unpack(tmp); d = TypeName(tmp); }
 

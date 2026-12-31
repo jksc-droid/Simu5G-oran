@@ -78,8 +78,8 @@ module LteMacEnb extends LteMacBase
         //# eNb Scheduler Parameters
         //#
         // Scheduling discipline. See LteCommon.h for discipline meaning.
-        string schedulingDisciplineDl @enum(DRR,PF,MAXCI,MAXCI_MB,MAXCI_OPT_MB,MAXCI_COMP,ALLOCATOR_BESTFIT,QOS_PF) = default("MAXCI");
-        string schedulingDisciplineUl @enum(DRR,PF,MAXCI,MAXCI_MB,MAXCI_OPT_MB,MAXCI_COMP,ALLOCATOR_BESTFIT,QOS_PF) = default("MAXCI");
+        string schedulingDisciplineDl @enum(DRR,PF,MAXCI,MAXCI_MB,MAXCI_OPT_MB,MAXCI_COMP,ALLOCATOR_BESTFIT,QOS_PF,RIC_MANAGED) = default("MAXCI");
+        string schedulingDisciplineUl @enum(DRR,PF,MAXCI,MAXCI_MB,MAXCI_OPT_MB,MAXCI_COMP,ALLOCATOR_BESTFIT,QOS_PF,RIC_MANAGED) = default("MAXCI");
 
         // Scheduler Types
         string ulSchedulerType @enum(LteSchedulerEnbUl,NrSchedulerGnbUl) = default("LteSchedulerEnbUl");
@@ -87,6 +87,11 @@ module LteMacEnb extends LteMacBase
 
         // Proportional Fair parameters
         double pfAlpha = default(0.95);
+
+        // RIC_MANAGED only: how PRBs are shared under the RIC policies. QUOTA: QoS-weighted PF quotas, every
+        // backlogged UE gets a part of each TTI. PF: as the PF discipline (same score, no QoS weight): one
+        // connection after the other in score order, each taking all it needs of what is not reserved
+        string ricSharingMode @enum(QUOTA,PF) = default("QUOTA");
 
         string pilotMode @enum(IN_CQI,MAX_CQI,AVG_CQI,MEDIAN_CQI,ROBUST_CQI) = default("ROBUST_CQI");
 

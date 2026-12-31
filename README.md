@@ -1,136 +1,42 @@
-﻿Simu5G
-======
+# Modified Simu5G: O-RAN Near-RT RIC integration
 
-5G NR and LTE/LTE-A user-plane simulation model, compatible with the 
-INET Framework.
-Website: http://simu5g.org
+Modified version of [Simu5G](https://github.com/Unipisa/Simu5G) v1.6.0, developed for a master's project. The simulated gNB connects to a real Near-RT RIC over the E2 interface, and an xApp can control the resource blocks (RBs) of each data radio bearer (DRB).
 
-Disclaimer
-----------
+This is not the official distribution. Only the changes from the original are listed below.
 
-  Simu5G is an open source simulator licensed under LGPL, and based on 
-OMNeT framework which is available under the Academic Public License and 
-a commercial license (see https://omnest.com/licensingfaq.php). You are 
-solely responsible for obtaining the appropriate license for your use(s) 
-of OMNeT. Intel is not responsible for obtaining any such licenses, nor 
-liable for any licensing fees due in connection with your use of OMNeT.
-Neither the University of Pisa, nor the authors of this software, are 
-responsible for obtaining any such licenses, nor liable for any licensing
-fees due in connection with your use of OMNeT.
+## What was added
 
-  Simu5G is based on 3GPP specifications, which may involve patented and 
-proprietary technology. See https://www.3gpp.org/contact/3gpp-faqs#L5. 
-You are solely responsible for determining if your use of Simu5G requires 
-any additional licenses. Intel is not responsible for obtaining any such 
-licenses, nor liable for any licensing fees due in connection with your 
-use of Simu5G. Neither the University of Pisa, nor the authors of this 
-software, are responsible for obtaining any such licenses, nor liable 
-for any licensing fees due in connection with your use of OMNeT.
+- **E2 agent (`E2AgentApp`)**: connects the gNB to the RIC, sends metrics (E2SM-KPM) and receives control commands (E2SM-RC).
+- **`RIC_MANAGED` scheduler**: applies the minimum, maximum and dedicated RB limits set by the RIC for each DRB. It can run on top of quotas or of Simu5G's Proportional Fair (`ricSharingMode`).
+- **Per-DRB metrics**: delay, late packets, queue, RB usage, channel quality and throughput, with GBR and non-GBR traffic separated.
+- **`RicPolicySweepApp`**: tests RB policies without the RIC and writes the metrics to CSV.
+- **Project scenarios**: in `simulations/nr/e2demo/`.
 
-  This software is provided on an "as is" basis, without warranties of
-any kind, either express or implied, including, but not limited to, 
-warranties of accuracy, adequacy, validity, reliability or compliance 
-for any specific purpose. Neither the University of Pisa, nor the 
-authors of this software, are liable for any loss, expense or damage 
-of any type that may arise in using this software. 
+## What was fixed
 
-  If you use this software or part of it for your research, please cite 
-our work:
-  
-  G. Nardini, D. Sabella, G. Stea, P. Thakkar, A. Virdis, "Simu5G – An 
-    OMNeT++ Library for End-to-End Performance Evaluation of 5G Networks,"
-    in IEEE Access, vol. 8, pp. 181176-181191, 2020, 
-    doi: 10.1109/ACCESS.2020.3028550.
+- **Uplink QFI**: it was always 0, because the DSCP did not reach the SDAP layer.
+- **RB usage**: it was always reported as 0, due to a calculation error.
+- **Downlink queue**: a connection could stop being served while it still had queued data.
+- **Packet counting (`PacketFlowObserver`)**: there was a memory leak, and some uplink packets were not counted.
+- **DRR scheduler**: each UE was limited to 160 bytes per TTI, even when the cell was idle.
 
-  If you include this software or part of it within your own software, 
-README and LICENSE files cannot be removed from it and must be included 
-in the root directory of your software package.
+## Where the changes are
 
-Core contributors
------------------
+| Path | Content |
+|---|---|
+| `src/simu5g/apps/e2agent/` | E2 agent and policy testing |
+| `src/simu5g/stack/mac/` | scheduler and RB policies |
+| `src/simu5g/corenetwork/statsCollector/` | metrics |
+| `src/simu5g/stack/` (`packetFlowObserver`, `rlc`, `sdap`, `ip2nic`) | fixes and measurements |
+| `src/makefrag` | linking with the E2 library |
 
-- Giovanni Nardini (giovanni.nardini@unipi.it)
-- Giovanni Stea (giovanni.stea@unipi.it)
-- Antonio Virdis (antonio.virdis@unipi.it)
+## Additional dependencies
 
-Dependencies
-------------
+- `libsctp` and [`sim-e2-interface`](https://github.com/jksc-droid/sim-e2-interface-oran), required to build;
+- [`oran-sc-ric`](https://github.com/jksc-droid/oran-sc-ric-simu5g), only needed to use the RIC.
 
-This version requires:
+Setup: [E2 and RIC guide](doc/E2_RIC_CONFIGURATION_GUIDE.md).
 
-- OMNeT++ 6.0.3 or later
-- INET 4.5 or later
+## License and credits
 
-Simu5G Features
----------------
-
-General
-
-- eNodeB, gNodeB and UE models
-- Full LTE and NR protocol stack
-- Simple PGW/UPF model implementing GTP protocol
-
-PDCP-RRC
-
-- Header compression/decompression
-- Logical connection establishment and maintenance
-- E-UTRA/NR Dual connectivity
-- Split Bearer
-
-RLC
-
-- Multiplexing/Demultiplexing of MAC SDUs
-- UM, (AM and TM testing) modes
-
-MAC
-
-- HARQ functionalities
-- Allocation management
-- AMC
-- Scheduling Policies (MAX C/I, Proportional Fair, DRR)
-- Carrier Aggregation
-- Support to multiple numerologies
-- Flexible TDD/FDD
-
-PHY
-
-- Channel Feedback management
-- Realistic 3GPP channel model with
-  - inter-cell interference
-  - path-loss
-  - fast fading
-  - shadowing
-  - (an)isotropic antennas
-
-Advanced features
-
-- X2 communication support
-- X2-based handover
-- CoMP Coordinated Scheduling support
-- Device-to-device communications
-- Support for vehicular mobility (integration with Veins 5.2)
-- ETSI-compliant model of Multi-access Edge Computing (MEC) systems
-
-Applications
-
-- Voice-over-IP (VoIP)
-- Constant Bit Rate (CBR)
-- Trace-based Video-on-demand (VoD)
-
-Real-time emulation support
----------------------------
-
-Simu5G supports real-time network emulation capabilities. Navigate to
-one of the examples included in the "emulation" folder and take a look
-at the README file included therein.
-
-Limitations
------------
-
-- User Plane only (Control Plane not modeled)
-- no EPS bearer support – note: a similar concept, "connections", has 
-  been implemented, but they are neither dynamic nor statically 
-  configurable via some config file
-- radio bearers not implemented, not even statically configured radio 
-  bearers (dynamically allocating bearers would need the RRC protocol, 
-  which is Control Plane so not implemented)
+Simu5G is developed by the University of Pisa and distributed under the LGPL; see [`LICENSE.md`](LICENSE.md) and the [official website](http://simu5g.org). The original authors are not responsible for the modifications in this repository.

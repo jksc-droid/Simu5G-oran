@@ -29,6 +29,7 @@ class L2MeasBase
     double sum_;
     int lastValue_;
     int mean_;
+    double meanPrecise_;
     int index_;
     int period_;
     int size_;
@@ -42,6 +43,12 @@ class L2MeasBase
     virtual void addValue(double value);
     virtual int computeMean();
     virtual int getMean();
+    // Same window/logic as computeMean()/getMean(), but without the floor-to-int
+    // truncation, which silently reports 0 for any true mean below 1 unit (e.g. PRB
+    // usage below 2% with numBands=50). Added alongside the existing int-returning
+    // getters rather than changing them, since other consumers rely on the int type.
+    virtual double computeMeanPrecise();
+    virtual double getMeanPrecise();
     virtual int getLastValue()
     {
         return lastValue_;
